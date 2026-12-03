@@ -22,6 +22,7 @@ log = "0.4"
 esp-idf-svc = "0.53"
 heapless = "0.8"
 turret-core = { path = "../../crates/turret-core" }
+turret-proto = { path = "../../crates/turret-proto" }
 vision-core = { path = "../../crates/vision-core" }
 
 [build-dependencies]

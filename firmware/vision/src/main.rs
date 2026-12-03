@@ -3,6 +3,7 @@ mod camera;
 mod console;
 mod face;
 mod http;
+mod link;
 mod pipeline;
 mod storage;
 mod task;
@@ -11,18 +12,29 @@ mod wifi;
 use std::sync::mpsc;
 
 use esp_idf_svc::hal::peripherals::Peripherals;
+use turret_proto::{parse_key, parse_mac};
 use vision_core::config::VisionConfig;
 use vision_core::people::People;
 
 use crate::board::Board;
 use crate::camera::Camera;
-use crate::face::{Detector, Embedder};
+use crate::face::PersonDetector;
 use crate::pipeline::Vision;
 use crate::storage::Storage;
 
 const WIFI_PASSWORD: &str = valid_password(env!(
     "VISION_WIFI_PASSWORD",
     "set VISION_WIFI_PASSWORD to the softAP password (8 to 63 characters) before building"
+));
+
+const TURRET_MAC: [u8; 6] = parse_mac(env!(
+    "TURRET_MAC",
+    "set TURRET_MAC to the turret's Wi-Fi MAC (aa:bb:cc:dd:ee:ff) before building"
+));
+
+const DART_LINK_KEY: [u8; 16] = parse_key(env!(
+    "DART_LINK_KEY",
+    "set DART_LINK_KEY to the ESP-NOW link key (32 hex digits) before building"
 ));
 
 fn main() {
@@ -43,39 +55,33 @@ fn run() -> anyhow::Result<()> {
     let board = Board::new(peripherals.pins);
 
     let camera = Camera::new(board.camera)?;
-    let detector = Detector::new()?;
-    let embedder = Embedder::new()?;
+    let person_detector = PersonDetector::new()?;
     let storage = match Storage::mount(peripherals.sdmmc1, board.sd) {
         Ok(storage) => Some(storage),
         Err(error) => {
-            log::warn!("no SD card, recognition and enrollment are off: {error:#}");
+            log::warn!("no SD card: {error:#}");
             None
         }
     };
-    let people = match &storage {
-        Some(storage) => storage.load_people(embedder.len()).unwrap_or_else(|error| {
-            log::error!("people not loaded, starting empty: {error:#}");
-            People::new(embedder.len())
-        }),
-        None => People::new(embedder.len()),
-    };
-    log::info!("{} people enrolled", people.len());
+    log::info!("face recognition is off, detecting people");
 
     let wifi = wifi::start_access_point(peripherals.modem, WIFI_PASSWORD)?;
+    let link = link::start(TURRET_MAC, DART_LINK_KEY)?;
     let (requests, received) = mpsc::channel();
     let shared = pipeline::start(
         Vision {
             camera,
-            detector,
-            embedder,
+            person_detector,
+            faces: None,
             storage,
-            people,
+            people: People::new(0),
             config,
+            link: link.clone(),
         },
         received,
     )?;
     let server = http::start(shared.clone(), requests)?;
-    console::start(shared)?;
+    console::start(shared, link)?;
     let internal =
         unsafe { esp_idf_svc::sys::heap_caps_get_free_size(esp_idf_svc::sys::MALLOC_CAP_INTERNAL) };
     log::info!("vision ready, {internal} B internal RAM free; type help");

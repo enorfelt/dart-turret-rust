@@ -3,7 +3,7 @@ use core::ptr::NonNull;
 use esp_idf_svc::sys::vision::{
     face_box_t, face_detect, face_detector_new, face_detector_t, face_embed, face_embedder_new,
     face_embedder_t, face_embedding_len, face_encode_jpeg, face_image_t, face_jpeg_free,
-    FACE_KEYPOINTS,
+    person_box_t, person_detect, person_detector_new, person_detector_t, FACE_KEYPOINTS,
 };
 use esp_idf_svc::sys::{esp, EspError, ESP_ERR_NO_MEM, ESP_FAIL};
 use vision_core::rect::Rect;
@@ -29,11 +29,27 @@ impl Detection {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PersonDetection {
+    pub x0: i16,
+    pub y0: i16,
+    pub x1: i16,
+    pub y1: i16,
+    pub score: f32,
+}
+
+impl PersonDetection {
+    pub fn rect(&self) -> Rect {
+        Rect::new(self.x0, self.y0, self.x1, self.y1)
+    }
+}
+
 #[derive(Default)]
 pub struct Image {
     pixels: Vec<u8>,
     width: u16,
     height: u16,
+    captured_us: i64,
 }
 
 impl Image {
@@ -42,6 +58,11 @@ impl Image {
         self.pixels.extend_from_slice(frame.pixels());
         self.width = frame.width();
         self.height = frame.height();
+        self.captured_us = frame.timestamp_us();
+    }
+
+    pub fn captured_us(&self) -> i64 {
+        self.captured_us
     }
 
     pub fn width(&self) -> u16 {
@@ -87,6 +108,7 @@ pub struct Detector(NonNull<face_detector_t>);
 unsafe impl Send for Detector {}
 
 impl Detector {
+    #[expect(dead_code, reason = "face recognition is parked")]
     pub fn new() -> Result<Self, EspError> {
         NonNull::new(unsafe { face_detector_new() })
             .map(Self)
@@ -115,6 +137,37 @@ impl Detector {
     }
 }
 
+pub struct PersonDetector(NonNull<person_detector_t>);
+
+unsafe impl Send for PersonDetector {}
+
+impl PersonDetector {
+    pub fn new() -> Result<Self, EspError> {
+        NonNull::new(unsafe { person_detector_new() })
+            .map(Self)
+            .ok_or_else(EspError::from_infallible::<ESP_ERR_NO_MEM>)
+    }
+
+    pub fn detect(&mut self, image: &Image) -> heapless::Vec<PersonDetection, MAX_FACES> {
+        let mut raw = [person_box_t {
+            box_: [0; 4],
+            score: 0.0,
+        }; MAX_FACES];
+        let count =
+            unsafe { person_detect(self.0.as_ptr(), &image.raw(), raw.as_mut_ptr(), MAX_FACES) };
+        raw[..count]
+            .iter()
+            .map(|person| PersonDetection {
+                x0: person.box_[0],
+                y0: person.box_[1],
+                x1: person.box_[2],
+                y1: person.box_[3],
+                score: person.score,
+            })
+            .collect()
+    }
+}
+
 pub struct Embedder {
     raw: NonNull<face_embedder_t>,
     len: usize,
@@ -123,6 +176,7 @@ pub struct Embedder {
 unsafe impl Send for Embedder {}
 
 impl Embedder {
+    #[expect(dead_code, reason = "face recognition is parked")]
     pub fn new() -> Result<Self, EspError> {
         let raw = NonNull::new(unsafe { face_embedder_new() })
             .ok_or_else(EspError::from_infallible::<ESP_ERR_NO_MEM>)?;

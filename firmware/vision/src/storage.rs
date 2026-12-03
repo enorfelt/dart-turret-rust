@@ -45,6 +45,7 @@ impl Storage {
         Ok(Self { _card: card })
     }
 
+    #[expect(dead_code, reason = "face recognition is parked")]
     pub fn load_people(&self, embedding_len: usize) -> anyhow::Result<People> {
         let read = fs::read(PEOPLE).or_else(|error| match error.kind() {
             ErrorKind::NotFound => fs::read(PEOPLE_NEW),

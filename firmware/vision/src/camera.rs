@@ -83,6 +83,11 @@ impl Frame<'_> {
     pub fn height(&self) -> u16 {
         unsafe { self.fb.as_ref() }.height as u16
     }
+
+    pub fn timestamp_us(&self) -> i64 {
+        let timestamp = unsafe { self.fb.as_ref() }.timestamp;
+        timestamp.tv_sec * 1_000_000 + i64::from(timestamp.tv_usec)
+    }
 }
 
 impl Drop for Frame<'_> {

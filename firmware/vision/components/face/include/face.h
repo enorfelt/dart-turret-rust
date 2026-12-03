@@ -13,6 +13,7 @@ extern "C" {
 
 typedef struct face_detector face_detector_t;
 typedef struct face_embedder face_embedder_t;
+typedef struct person_detector person_detector_t;
 
 /* RGB565, big-endian, as the camera driver delivers it. */
 typedef struct {
@@ -27,6 +28,11 @@ typedef struct {
     float score;
 } face_box_t;
 
+typedef struct {
+    int16_t box[4];
+    float score;
+} person_box_t;
+
 esp_err_t face_encode_jpeg(const face_image_t *image, uint8_t quality, uint8_t **jpeg, size_t *len);
 void face_jpeg_free(uint8_t *jpeg);
 
@@ -40,6 +46,9 @@ esp_err_t face_embed(face_embedder_t *embedder,
                      const int16_t keypoints[FACE_KEYPOINTS],
                      float *out,
                      size_t len);
+
+person_detector_t *person_detector_new(void);
+size_t person_detect(person_detector_t *detector, const face_image_t *image, person_box_t *out, size_t max);
 
 #ifdef __cplusplus
 }

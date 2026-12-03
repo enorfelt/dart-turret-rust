@@ -1459,6 +1459,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "turret-proto"
+version = "0.1.0"
+dependencies = [
+ "heapless 0.8.0",
+ "postcard",
+ "serde",
+]
+
+[[package]]
 name = "uncased"
 version = "0.9.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1495,6 +1504,7 @@ dependencies = [
  "heapless 0.8.0",
  "log",
  "turret-core",
+ "turret-proto",
  "vision-core",
 ]
 

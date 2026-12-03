@@ -99,6 +99,7 @@ mod tests {
 
     const CONFIG: VisionConfig = VisionConfig {
         min_face_score: 0.5,
+        min_person_score: 0.5,
         track_iou: 0.3,
         track_max_misses: 5,
         match_similarity: 0.5,

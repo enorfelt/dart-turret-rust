@@ -10,7 +10,7 @@ The mechanical design is the [Dart-Turret](https://www.printables.com/model/3385
         ┌──────────────────────────┐   ESP-NOW (postcard, turret-proto)   ┌──────────────────────────┐
         │ Vision node (ESP32-S3)   │ ───────────── targets ─────────────▶ │ Turret controller (S3)   │
         │ camera + PSRAM           │ ◀──────────── status ─────────────── │                          │
-        │ face detect / recognize  │                                      │ gimbal, flywheels,       │
+        │ person detect, faces off │                                      │ gimbal, flywheels,       │
         └────────────┬─────────────┘                                      │ pusher, lidar, BLE       │
                      │ Wi-Fi softAP                                       └────────────┬─────────────┘
                      │ video, display only                                             │ BLE (bonded, binary)
@@ -62,11 +62,11 @@ Open with `espflash monitor` (or `cargo run`). Typed characters are echoed; Ente
 
 ### Vision node (`firmware/vision`)
 
-A Freenove ESP32-S3 WROOM CAM (8 MB octal PSRAM, 8 MB flash) with a microSD card. Its camera is a GC0308, a VGA sensor without hardware JPEG; an OV2640 on the same connector works unchanged; pins and power are in [wiring.md](wiring.md#vision-node). Face detection (`espressif/human_face_detect`, MSR+MNP) and face features (`espressif/human_face_recognition`, MFN) are esp-dl components fetched by the ESP-IDF component manager. A small C++ shim (`firmware/vision/components/face`) gives them a C API that is bound into Rust. The models are compiled into flash, so detection does not need the card.
+A Freenove ESP32-S3 WROOM CAM (8 MB octal PSRAM, 8 MB flash) with a microSD card. Its camera is a GC0308, a VGA sensor without hardware JPEG; an OV2640 on the same connector works unchanged; pins and power are in [wiring.md](wiring.md#vision-node). Person detection (`espressif/pedestrian_detect`, Pico, about 125 ms a frame), face detection (`espressif/human_face_detect`, MSR+MNP) and face features (`espressif/human_face_recognition`, MFN) are esp-dl components fetched by the ESP-IDF component manager. A small C++ shim (`firmware/vision/components/face`) gives them a C API that is bound into Rust. The models are compiled into flash, so detection does not need the card.
 
-Each QVGA frame goes: RGB565 capture → software JPEG encode for the stream → detect on the raw pixels → IoU tracker → at most one face feature → identity → stream. `status` on the vision console prints the frame rate and the time of each stage. The hardware-independent parts are in `crates/vision-core` and unit-tested on the host: tracker, gallery matching, identity policy, recognition schedule, enrollment rules, people file and stream codec. Thresholds are in `VisionConfig`.
+The node detects whole bodies; face recognition is parked. `main` builds the pipeline without the face models (`Vision::faces` is `None`), so each QVGA frame goes: RGB565 capture → person detect on the raw pixels (`min_person_score`) → IoU tracker → `Targets` to the turret over the [inter-node link](#inter-node-link) → software JPEG encode and stream, only while a phone is watching. `age_ms` in `Targets` is measured from the camera's frame-start timestamp. A `Heartbeat` goes to the turret every 500 ms, and the node records when it last heard the turret's. `status` on the vision console prints the frame rate, the time of each stage and when the turret was last heard; `boxes` prints each detected track as `#id cx,cy wxh`. The hardware-independent parts are in `crates/vision-core` and unit-tested on the host: tracker, gallery matching, identity policy, recognition schedule, enrollment rules, people file and stream codec. Thresholds are in `VisionConfig`.
 
-Recognition:
+Recognition (parked: the face path still builds, and the rules below still hold when `Vision::faces` is `Some`; while it is `None` people are not loaded and every enrollment fails with "recognition is off"):
 - Every enrolled person is either *protected* or a *target*. Unknown faces are never engaged (see [Safety requirements](#safety-requirements)), so only people enrolled as targets can ever be engaged: being a target is opt-in.
 - A face matches a person by cosine similarity of the L2-normalised features against each of the person's samples (`match_similarity`), with a clear margin over the next person (`match_margin`).
 - A track becomes *target* only after `target_confirmations` agreeing recognitions of the same target person. One failed recheck drops it back to unknown. A track that ever matches a protected person, as best match or runner-up, stays protected until the track is lost.
@@ -82,10 +82,10 @@ Camera choice:
 
 Network:
 - WPA2 softAP `DART Vision` on a fixed channel 1, password compiled in from `VISION_WIFI_PASSWORD` (8–63 characters). The channel is fixed because ESP-NOW (step 5) shares the radio. The password is the only access control for enrollment.
-- `http://192.168.71.1/` serves the enrollment page: the live view with face boxes, enroll by name and role, add samples, remove people.
+- `http://192.168.71.1/` serves the enrollment page: the live view with person or face boxes, enroll by name and role, add samples, remove people. While recognition is parked the page still shows the stream and enrolling reports "recognition is off".
 - `ws://192.168.71.1/stream` carries the [vision stream](#vision-stream-protocol), at most 3 clients.
 - JSON API used by the page: `GET /api/people`, `POST /api/people?name=…&role=target|protected`, `POST /api/people/{id}/samples`, `DELETE /api/people/{id}`, `GET /api/people/{id}/photo`, `GET /api/enrollment` (idle, running, done with the id, or failed with a reason). Enrollment runs on the vision thread; the page polls its status.
-- The vision console is on UART0, the board's CH343 USB port, with the log mirrored to the native USB port. It has `help`, `status` and `people`. A startup failure is logged and the node stops instead of rebooting in a loop.
+- The vision console is on UART0, the board's CH343 USB port, with the log mirrored to the native USB port. It has `help`, `status`, `boxes` and `people`, and the startup log prints the node's softAP MAC, which is the turret's `VISION_MAC`. A startup failure is logged and the node stops instead of rebooting in a loop.
 
 ### Inter-node link
 

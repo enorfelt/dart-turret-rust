@@ -8,6 +8,7 @@ use esp_idf_svc::sys::{
 use turret_core::line::{LineBuffer, LineEvent};
 use vision_core::people::Role;
 
+use crate::link::Link;
 use crate::pipeline::Shared;
 use crate::task;
 use crate::wifi;
@@ -18,10 +19,11 @@ const TX_BUFFER: i32 = 1024;
 
 const HELP: &str = "\
 help     list commands
-status   frame rate, stage timings, faces, memory
+status   frame rate, stage timings, detections, turret link, memory
+boxes    current tracks as #id cx,cy wxh
 people   enrolled people";
 
-pub fn start(shared: Arc<Shared>) -> anyhow::Result<()> {
+pub fn start(shared: Arc<Shared>, link: Link) -> anyhow::Result<()> {
     esp!(unsafe {
         uart_driver_install(
             CONSOLE_UART,
@@ -33,10 +35,10 @@ pub fn start(shared: Arc<Shared>) -> anyhow::Result<()> {
         )
     })?;
     unsafe { uart_vfs_dev_use_driver(CONSOLE_UART as i32) };
-    task::spawn_with_psram_stack(c"console", 6 * 1024, move || read_commands(&shared))
+    task::spawn_with_psram_stack(c"console", 6 * 1024, move || read_commands(&shared, &link))
 }
 
-fn read_commands(shared: &Shared) {
+fn read_commands(shared: &Shared, link: &Link) {
     let mut stdin = std::io::stdin();
     let mut lines = LineBuffer::default();
     let mut byte = [0u8; 1];
@@ -46,27 +48,27 @@ fn read_commands(shared: &Shared) {
         }
         echo(byte[0]);
         match lines.push(byte[0]) {
-            Some(LineEvent::Line(line)) => run(line.trim(), shared),
+            Some(LineEvent::Line(line)) => run(line.trim(), shared, link),
             Some(LineEvent::TooLong) => println!("? line too long"),
             None => {}
         }
     }
 }
 
-fn run(line: &str, shared: &Shared) {
+fn run(line: &str, shared: &Shared, link: &Link) {
     match line {
         "" => {}
         "help" => println!("{HELP}"),
         "status" => {
             let stats = *shared.stats.lock().unwrap();
             println!(
-                "{:.1} fps, capture {} ms, detect {} ms, embed {} ms, encode {} ms, {} faces, {} tracks, {} viewers",
+                "{:.1} fps, capture {} ms, detect {} ms, embed {} ms, encode {} ms, {} detected, {} tracks, {} viewers",
                 stats.fps,
                 stats.capture_ms,
                 stats.detect_ms,
                 stats.embed_ms,
                 stats.encode_ms,
-                stats.faces,
+                stats.detections,
                 stats.tracks,
                 shared.viewers()
             );
@@ -86,6 +88,25 @@ fn run(line: &str, shared: &Shared) {
                 if shared.card { "mounted" } else { "missing" },
                 wifi::SSID
             );
+            match link.turret_heard_ms_ago() {
+                Some(ms) => println!("turret heard {ms} ms ago"),
+                None => println!("turret not heard"),
+            }
+        }
+        "boxes" => {
+            let boxes = shared.boxes.lock().unwrap().clone();
+            if boxes.is_empty() {
+                println!("no tracks");
+            }
+            for (id, rect) in boxes {
+                println!(
+                    "#{id} {},{} {}x{}",
+                    (i32::from(rect.x0) + i32::from(rect.x1)) / 2,
+                    (i32::from(rect.y0) + i32::from(rect.y1)) / 2,
+                    rect.width(),
+                    rect.height()
+                );
+            }
         }
         "people" => {
             let people = shared.people.lock().unwrap().clone();

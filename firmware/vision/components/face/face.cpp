@@ -6,6 +6,7 @@
 #include "esp_heap_caps.h"
 #include "human_face_detect.hpp"
 #include "human_face_recognition.hpp"
+#include "pedestrian_detect.hpp"
 
 struct face_detector {
     HumanFaceDetect model{HumanFaceDetect::MSRMNP_S8_V1, false};
@@ -13,6 +14,10 @@ struct face_detector {
 
 struct face_embedder {
     HumanFaceFeat model{HumanFaceFeat::MFN_S8_V1, false};
+};
+
+struct person_detector {
+    PedestrianDetect model;
 };
 
 static dl::image::img_t to_img(const face_image_t *image)
@@ -89,4 +94,26 @@ esp_err_t face_embed(face_embedder_t *embedder,
     }
     std::memcpy(out, feat->data, len * sizeof(float));
     return ESP_OK;
+}
+
+person_detector_t *person_detector_new(void)
+{
+    return new person_detector();
+}
+
+size_t person_detect(person_detector_t *detector, const face_image_t *image, person_box_t *out, size_t max)
+{
+    auto &results = detector->model.run(to_img(image));
+    size_t count = 0;
+    for (const auto &result : results) {
+        if (count == max) {
+            break;
+        }
+        person_box_t &person = out[count++];
+        for (int i = 0; i < 4; i++) {
+            person.box[i] = static_cast<int16_t>(result.box[i]);
+        }
+        person.score = result.score;
+    }
+    return count;
 }

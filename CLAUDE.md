@@ -14,7 +14,7 @@ ESP32-S3 Nerf dart turret firmware in Rust on ESP-IDF. Design, pin map, safety r
 
 ## Commands
 
-Run firmware commands from the firmware crate directory. They need the Xtensa env from `~/export-esp.sh`; prefix with `. ~/export-esp.sh &&` if `cargo build` cannot find `xtensa-esp-elf` or libclang. The turret firmware also needs `TURRET_BLE_PASSKEY` (6 digits) at build time; use `TURRET_BLE_PASSKEY=000000` for build checks when it is not set. The vision firmware needs `VISION_WIFI_PASSWORD` (8–63 characters); use `VISION_WIFI_PASSWORD=dart-vision-test` for build checks.
+Run firmware commands from the firmware crate directory. They need the Xtensa env from `~/export-esp.sh`; prefix with `. ~/export-esp.sh &&` if `cargo build` cannot find `xtensa-esp-elf` or libclang. The turret firmware also needs `TURRET_BLE_PASSKEY` (6 digits) at build time; use `TURRET_BLE_PASSKEY=000000` for build checks when it is not set. The vision firmware needs `VISION_WIFI_PASSWORD` (8–63 characters), `DART_LINK_KEY` (32 hex digits) and `TURRET_MAC` (`aa:bb:cc:dd:ee:ff`); use `VISION_WIFI_PASSWORD=dart-vision-test DART_LINK_KEY=000102030405060708090a0b0c0d0e0f TURRET_MAC=02:00:00:00:00:02` for build checks.
 
 ```sh
 cargo test && cargo clippy --all-targets -- -D warnings && cargo fmt --check   # repo root
