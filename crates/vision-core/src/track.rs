@@ -5,6 +5,7 @@ use crate::identity::Identity;
 use crate::rect::Rect;
 
 pub const MAX_TRACKS: usize = 8;
+const NO_TRACK: u8 = u8::MAX;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Track {
@@ -87,7 +88,7 @@ impl Tracker {
         loop {
             let id = self.next_id;
             self.next_id = self.next_id.wrapping_add(1);
-            if self.tracks.iter().all(|track| track.id != id) {
+            if id != NO_TRACK && self.tracks.iter().all(|track| track.id != id) {
                 return id;
             }
         }
@@ -181,6 +182,20 @@ mod tests {
         tracker.update(&[Rect::new(0, 0, 40, 40)], &CONFIG);
 
         assert_eq!(ids(&tracker), [(1, Some(0))]);
+    }
+
+    #[test]
+    fn id_255_is_never_handed_out() {
+        let mut tracker = Tracker {
+            next_id: 254,
+            ..Tracker::default()
+        };
+        tracker.update(
+            &[Rect::new(0, 0, 40, 40), Rect::new(100, 0, 140, 40)],
+            &CONFIG,
+        );
+
+        assert_eq!(ids(&tracker), [(254, Some(0)), (0, Some(1))]);
     }
 
     #[test]
