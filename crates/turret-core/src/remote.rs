@@ -1,6 +1,6 @@
 use heapless::Vec;
 
-use crate::command::{Command, FireMode, FireRequest, PUSHER_TEST_US};
+use crate::command::{Command, FireMode, FireRequest, NO_TRACK, PUSHER_TEST_US};
 use crate::fire::{Event, Phase, Rejection};
 
 pub const PROTOCOL_VERSION: u8 = 4;
@@ -8,7 +8,6 @@ pub const STATE_LEN: usize = 14;
 pub const MAX_EVENT_LEN: usize = 4;
 pub const UNKNOWN_POSITION: u16 = 0xFFFF;
 pub const NO_SPEED: u16 = 0xFFFF;
-pub const NO_TRACK: u8 = 0xFF;
 
 const DEFAULT_ATT_PAYLOAD: usize = 20;
 const _: () = assert!(STATE_LEN <= DEFAULT_ATT_PAYLOAD && MAX_EVENT_LEN <= DEFAULT_ATT_PAYLOAD);
@@ -393,6 +392,19 @@ mod tests {
         assert_eq!(
             vision_state(false).encode(),
             [0x04, 0x0F, 0x00, 0x98, 0x3A, 0x50, 0x00, 0x02, 0xC2, 0x01, 0x00, 0x00, 0xFF, 0x00]
+        );
+    }
+
+    #[test]
+    fn encodes_idle_auto_aim_state_byte_exact() {
+        let state = StateSnapshot {
+            vision_link: false,
+            ..vision_state(false)
+        };
+
+        assert_eq!(
+            state.encode(),
+            [0x04, 0x07, 0x00, 0x98, 0x3A, 0x50, 0x00, 0x02, 0xC2, 0x01, 0x00, 0x00, 0xFF, 0x00]
         );
     }
 

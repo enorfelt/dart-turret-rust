@@ -1,9 +1,9 @@
 use core::ops::RangeInclusive;
 
-use crate::remote::NO_TRACK;
 use crate::scs::{BROADCAST_ID, ID, LOCK};
 
 pub const PUSHER_TEST_US: RangeInclusive<u16> = 500..=2500;
+pub const NO_TRACK: u8 = 0xFF;
 pub const REGISTER_READ_LEN: RangeInclusive<u8> = 1..=8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
