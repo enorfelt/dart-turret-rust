@@ -65,7 +65,7 @@ Auto-aim is a new mode between manual and autonomous. `docs/architecture.md` get
 ### Turret
 
 **BLE protocol version 4.**
-- New command `0x07 Auto-aim`: `on u8` (0 off, 1 on), `track u8` (`0xFF` none). Off clears the selection. On with `0xFF` means "on, waiting for a selection"; on with a track id selects that person. A track id that is not in the latest `Targets` is accepted and immediately reported as lost.
+- New command `0x07 Auto-aim`: `on u8` (0 off, 1 on), `track u8` (`0xFF` none). Off clears the selection. On with `0xFF` means "on, waiting for a selection"; on with a track id selects that person. A track id that is not in the following `Targets` messages is accepted and reported lost after `lost_after_ms`, like any other missing track.
 - State grows from 12 to 14 bytes: flags bit 3 vision link up, bit 4 auto-aim on, bit 5 selected person in view; byte 12 selected track (`0xFF` none); byte 13 reserved, 0. Still within the 20-byte limit.
 - New event `0x06 Target lost` with `track u8`.
 - Spec, `turret_core::remote` and `turret-protocol.ts` change together with matching byte vectors; the app refuses version 3.
@@ -78,7 +78,7 @@ Auto-aim is a new mode between manual and autonomous. `docs/architecture.md` get
 - A manual Aim command (BLE or console `P;…`) turns auto-aim off before it moves the gimbal. A BLE disconnect turns it off, alongside the existing disarm.
 - Console: `status` reports auto-aim, the selected track and the link; a new `link` command prints the peer's last heartbeat and the `Targets` rate.
 
-**Where the gimbal was when the frame was taken.** The camera is on the tilt stage, so a pixel error is relative to where the gimbal pointed at capture, which is up to ~150 ms before the message arrives. While auto-aim is on, the control loop reads both servos' present position (SCS register 56, 2 bytes) every 20 ms into a ring buffer of about one second and looks up the position at capture time. Using an absolute target from that position, rather than adding the error to the current position, stops the loop from overshooting by re-applying an error the gimbal has already corrected.
+**Where the gimbal was when the frame was taken.** The camera is on the tilt stage, so a pixel error is relative to where the gimbal pointed at capture, which is up to ~150 ms before the message arrives. While the vision link is up (so the history already covers a frame captured just before auto-aim is switched on), the control loop reads both servos' present position (SCS register 56, 2 bytes) every 20 ms into a ring buffer of about one second and looks up the position at capture time. Using an absolute target from that position, rather than adding the error to the current position, stops the loop from overshooting by re-applying an error the gimbal has already corrected.
 
 **Control maths (`turret_core::auto_aim`, host-tested).** Inputs: the `Targets` message, the selected track, the gimbal position at capture, and the config. Output: a move (pan, tilt, speeds) or nothing.
 - Aim point in the image: see below.
