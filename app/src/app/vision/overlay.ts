@@ -6,10 +6,21 @@ export const OVERLAY_TUNING = {
   crosshairRadius: 10,
   edgeMargin: 8,
   labelHeight: 16,
-  chestFraction: 0.3,
-  shoulderRatio: 0.5,
-  bottomTolerancePx: 2,
 } as const;
+
+export interface AimPointTuning {
+  chestFraction: number;
+  shoulderRatio: number;
+  bottomTolerancePx: number;
+  viewBottomFraction: number;
+}
+
+export const AIM_POINT_TUNING: AimPointTuning = {
+  chestFraction: 0.3,
+  shoulderRatio: 0.75,
+  bottomTolerancePx: 6,
+  viewBottomFraction: 0.73,
+};
 
 export interface Point {
   x: number;
@@ -40,11 +51,17 @@ export function labelTop(face: VisionBox): number {
   return above >= 0 ? above : face.y;
 }
 
-export function chestPoint(box: VisionBox, width: number, height: number): Point {
-  const fromHeight = OVERLAY_TUNING.chestFraction * box.height;
-  const touchesBottom = box.y + box.height + OVERLAY_TUNING.bottomTolerancePx >= height;
+export function chestPoint(
+  box: VisionBox,
+  width: number,
+  height: number,
+  tuning: AimPointTuning = AIM_POINT_TUNING,
+): Point {
+  const fromHeight = tuning.chestFraction * box.height;
+  const visibleBottom = tuning.viewBottomFraction * height;
+  const touchesBottom = box.y + box.height + tuning.bottomTolerancePx >= visibleBottom;
   const offset = touchesBottom
-    ? Math.max(Math.min(OVERLAY_TUNING.shoulderRatio * box.width, box.height), fromHeight)
+    ? Math.max(Math.min(tuning.shoulderRatio * box.width, box.height), fromHeight)
     : fromHeight;
   return { x: box.x + box.width / 2, y: box.y + offset };
 }

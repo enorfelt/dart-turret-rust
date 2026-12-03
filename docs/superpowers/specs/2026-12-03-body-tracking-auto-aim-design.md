@@ -75,6 +75,7 @@ Auto-aim is a new mode between manual and autonomous. `docs/architecture.md` get
 - With auto-aim on and a selected person in the latest `Targets`, every new `Targets` message produces one gimbal move (below). Between messages the gimbal is not commanded.
 - Lost: the selected track is missing from `Targets` for `lost_after_ms` (default 600 ms, about three detections), or no `Targets` has arrived for that long. The turret sends Target lost, clears the selection, keeps auto-aim on and holds position, so the user can tap another person.
 - Ambiguous: the IoU tracker can hand the selected track id to another person when two people cross or one hides the other. The turret treats the selection as lost (same handling as above) when, in a `Targets` message, another person's box overlaps the selected box or comes within `crowd_margin` of it (default a quarter of the selected box's width), or the selected box changes height by more than `max_size_jump` (default 40 %) or moves its centre by more than `max_jump` (default half its width) since the previous message. Chosen by the user (2026-12-03) over accepting id swaps: following the wrong person without a new tap is worse than having to tap again. The rules live in `turret_core::auto_aim` with host tests for crossing, overlapping, a sudden size jump, a sudden position jump, and two people standing apart (no loss).
+  - *Changed by the user after testing on hardware (2026-12-03):* the overlap and `crowd_margin` part is removed. With a close, seated person (a box about 180 px wide) a chair detected as a person 16 px away dropped the selection over and over, while the track id never changed. The tracker matches by overlap, so an id can only pass to another person with a size or position jump, which the jump check still catches.
 - A manual Aim command (BLE or console `P;…`) turns auto-aim off before it moves the gimbal. A BLE disconnect turns it off, alongside the existing disarm.
 - Console: `status` reports auto-aim, the selected track and the link; a new `link` command prints the peer's last heartbeat and the `Targets` rate.
 
@@ -85,7 +86,7 @@ Auto-aim is a new mode between manual and autonomous. `docs/architecture.md` get
 - Error from the image centre in pixels; nothing is sent inside a dead band (`dead_band_px`, default 4).
 - Target = position at capture + gain × error × units per pixel, per axis (higher pan turns right with +x; higher tilt points down with +y), clamped to the gimbal limits.
 - Speed chosen so the move takes about one detection interval, clamped to `min_speed`/`max_speed`, so motion is continuous instead of stop-and-go.
-- Tunables in `TurretConfig::auto_aim`: `pan_units_per_px`, `tilt_units_per_px`, `gain` (default 0.8), `dead_band_px`, `lost_after_ms`, `crowd_margin`, `max_size_jump`, `max_jump`, speed limits, aim-point fractions.
+- Tunables in `TurretConfig::auto_aim`: `pan_units_per_px`, `tilt_units_per_px`, `gain` (default 0.8), `dead_band_px`, `lost_after_ms`, `max_size_jump`, `max_jump`, speed limits, aim-point fractions.
 
 **Units per pixel** come from a measurement on the turret, not from the lens datasheet: with the turret pointed at a high-contrast mark, move pan by a known number of units and read how far the mark moves in the image; same for tilt. The plan includes a console helper or a documented procedure for this; builder's call which.
 

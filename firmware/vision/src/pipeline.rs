@@ -69,7 +69,7 @@ pub struct Shared {
     pub people: Mutex<Vec<PersonSummary>>,
     pub enroll: Mutex<EnrollStatus>,
     pub stats: Mutex<Stats>,
-    pub boxes: Mutex<heapless::Vec<(u8, Rect), MAX_TRACKS>>,
+    pub boxes: Mutex<heapless::Vec<(u8, Rect, u8), MAX_TRACKS>>,
     pub card: bool,
     viewers: AtomicUsize,
 }
@@ -523,8 +523,10 @@ impl Pipeline {
             .tracker
             .tracks()
             .iter()
-            .filter(|track| track.detection.is_some())
-            .map(|track| (track.id, track.rect))
+            .filter_map(|track| {
+                let score = self.person_scores.get(track.detection?).copied();
+                Some((track.id, track.rect, score.unwrap_or(0)))
+            })
             .collect();
     }
 

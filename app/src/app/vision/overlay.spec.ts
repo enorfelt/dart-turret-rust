@@ -30,6 +30,13 @@ const person = (x: number, y: number, width: number, height: number): VisionBox 
   height,
 });
 
+const FULL_FRAME = {
+  chestFraction: 0.3,
+  shoulderRatio: 0.5,
+  bottomTolerancePx: 2,
+  viewBottomFraction: 1,
+};
+
 describe('overlay', () => {
   it('puts the torso hint below the face centre', () => {
     expect(torsoHint(face('unknown'))).toEqual({
@@ -75,28 +82,37 @@ describe('overlay', () => {
   });
 
   it('puts the chest 0.3 of a full body below its top', () =>
-    expect(chestPoint(person(100, 20, 60, 200), 320, 240)).toEqual({ x: 130, y: 80 }));
+    expect(chestPoint(person(100, 20, 60, 200), 320, 240, FULL_FRAME)).toEqual({ x: 130, y: 80 }));
 
   it('uses the width for a body cut off at the bottom', () =>
-    expect(chestPoint(person(80, 30, 160, 210), 320, 240)).toEqual({ x: 160, y: 110 }));
+    expect(chestPoint(person(80, 30, 160, 210), 320, 240, FULL_FRAME)).toEqual({ x: 160, y: 110 }));
 
   it('never goes above 0.3 of a cut-off box', () =>
-    expect(chestPoint(person(100, 100, 80, 140), 320, 240)).toEqual({ x: 140, y: 142 }));
+    expect(chestPoint(person(100, 100, 80, 140), 320, 240, FULL_FRAME)).toEqual({
+      x: 140,
+      y: 142,
+    }));
 
   it('treats a box ending one row above the frame bottom as cut off', () =>
-    expect(chestPoint(person(80, 30, 160, 209), 320, 240)).toEqual({ x: 160, y: 110 }));
+    expect(chestPoint(person(80, 30, 160, 209), 320, 240, FULL_FRAME)).toEqual({ x: 160, y: 110 }));
 
   it('treats a box ending two rows above the frame bottom as cut off', () =>
-    expect(chestPoint(person(80, 30, 160, 208), 320, 240)).toEqual({ x: 160, y: 110 }));
+    expect(chestPoint(person(80, 30, 160, 208), 320, 240, FULL_FRAME)).toEqual({ x: 160, y: 110 }));
 
   it('treats a box ending three rows above the frame bottom as a full body', () =>
-    expect(chestPoint(person(80, 27, 160, 210), 320, 240)).toEqual({ x: 160, y: 90 }));
+    expect(chestPoint(person(80, 27, 160, 210), 320, 240, FULL_FRAME)).toEqual({ x: 160, y: 90 }));
 
   it('never aims below the bottom of a wide cut-off box', () =>
-    expect(chestPoint(person(0, 199, 320, 40), 320, 240)).toEqual({ x: 160, y: 239 }));
+    expect(chestPoint(person(0, 199, 320, 40), 320, 240, FULL_FRAME)).toEqual({ x: 160, y: 239 }));
 
   it('treats a box touching the top like a full body', () =>
-    expect(chestPoint(person(100, 0, 60, 200), 320, 240)).toEqual({ x: 130, y: 60 }));
+    expect(chestPoint(person(100, 0, 60, 200), 320, 240, FULL_FRAME)).toEqual({ x: 130, y: 60 }));
+
+  it('treats a body hidden by the barrel as cut off, like the turret', () =>
+    expect(chestPoint(person(141, 98, 47, 80), 320, 240)).toEqual({ x: 164.5, y: 133.25 }));
+
+  it('aims a whole body above the barrel at the chest fraction, like the turret', () =>
+    expect(chestPoint(person(141, 40, 40, 100), 320, 240)).toEqual({ x: 161, y: 70 }));
 
   it('describes people', () => {
     expect(describeBoxes([person(0, 0, 1, 1)])).toBe('1 person');

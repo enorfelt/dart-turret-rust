@@ -8,7 +8,6 @@ pub struct AutoAimConfig {
     pub gain: f32,
     pub dead_band_px: u16,
     pub lost_after_ms: u64,
-    pub crowd_margin: f32,
     pub max_size_jump: f32,
     pub max_jump: f32,
     pub max_step_fraction: f32,
@@ -17,25 +16,26 @@ pub struct AutoAimConfig {
     pub chest_fraction: f32,
     pub shoulder_ratio: f32,
     pub bottom_tolerance_px: u16,
+    pub view_bottom_fraction: f32,
     pub default_interval_ms: u32,
 }
 
 impl AutoAimConfig {
     pub const DEFAULT: Self = Self {
-        pan_units_per_px: 0.6,
-        tilt_units_per_px: 0.6,
+        pan_units_per_px: 1.05,
+        tilt_units_per_px: 1.05,
         gain: 0.8,
         dead_band_px: 4,
         lost_after_ms: 600,
-        crowd_margin: 0.25,
         max_size_jump: 0.4,
-        max_jump: 0.5,
-        max_step_fraction: 0.3,
+        max_jump: 1.0,
+        max_step_fraction: 0.6,
         min_speed: 20,
         max_speed: 1000,
         chest_fraction: 0.3,
-        shoulder_ratio: 0.5,
-        bottom_tolerance_px: 2,
+        shoulder_ratio: 0.75,
+        bottom_tolerance_px: 6,
+        view_bottom_fraction: 0.73,
         default_interval_ms: 170,
     };
 }
@@ -76,9 +76,8 @@ pub fn aim_point(person: &Person, _width: u16, height: u16, config: &AutoAimConf
     let bottom = top + f32::from(person.h);
     let x = f32::from(person.x) + f32::from(person.w) / 2.0;
     let chest = top + config.chest_fraction * f32::from(person.h);
-    let touches_bottom =
-        u32::from(person.y) + u32::from(person.h) + u32::from(config.bottom_tolerance_px)
-            >= u32::from(height);
+    let visible_bottom = config.view_bottom_fraction * f32::from(height);
+    let touches_bottom = bottom + f32::from(config.bottom_tolerance_px) >= visible_bottom;
     let y = if touches_bottom {
         let shoulders = top + config.shoulder_ratio * f32::from(person.w);
         shoulders.min(bottom).max(chest)
@@ -241,7 +240,7 @@ impl AutoAim {
         self.last_seen_ms = now_ms;
 
         let previous = self.last_box.replace((*selected, at_capture));
-        if self.is_ambiguous(selected, previous, at_capture, targets) {
+        if self.jumped(selected, previous, at_capture) {
             self.selected = None;
             self.last_box = None;
             self.in_view = false;
@@ -320,29 +319,13 @@ impl AutoAim {
         (target, speed as u16)
     }
 
-    fn is_ambiguous(
+    fn jumped(
         &self,
         selected: &Person,
         previous: Option<(Person, (u16, u16))>,
         at_capture: (u16, u16),
-        targets: &Targets,
     ) -> bool {
         let width = f32::from(selected.w);
-        let margin = self.config.crowd_margin * width;
-        let left = f32::from(selected.x) - margin;
-        let right = f32::from(selected.x) + width + margin;
-        let top = f32::from(selected.y) - margin;
-        let bottom = f32::from(selected.y) + f32::from(selected.h) + margin;
-        let crowded = targets.people.iter().any(|other| {
-            other.track != selected.track
-                && f32::from(other.x) <= right
-                && f32::from(other.x) + f32::from(other.w) >= left
-                && f32::from(other.y) <= bottom
-                && f32::from(other.y) + f32::from(other.h) >= top
-        });
-        if crowded {
-            return true;
-        }
         let Some((previous, previous_capture)) = previous else {
             return false;
         };
@@ -371,7 +354,16 @@ mod tests {
     use crate::config::TurretConfig;
     use heapless::Vec;
 
-    const CFG: AutoAimConfig = AutoAimConfig::DEFAULT;
+    const CFG: AutoAimConfig = AutoAimConfig {
+        pan_units_per_px: 0.6,
+        tilt_units_per_px: 0.6,
+        max_jump: 0.5,
+        max_step_fraction: 0.3,
+        shoulder_ratio: 0.5,
+        bottom_tolerance_px: 2,
+        view_bottom_fraction: 1.0,
+        ..AutoAimConfig::DEFAULT
+    };
 
     fn person(track: u8, x: u16, y: u16, w: u16, h: u16) -> Person {
         Person {
@@ -660,28 +652,18 @@ mod tests {
     }
 
     #[test]
-    fn overlapping_person_drops_selection() {
+    fn overlapping_person_keeps_selection() {
         let mut aim = following();
         let people = [person(1, 100, 20, 60, 200), person(2, 140, 20, 60, 200)];
         let step = aim.on_targets(&targets(1, &people), Some((500, 450)), &gimbal(), 100);
-        assert_eq!(step, Step::Lost(1));
-        let status = aim.status();
-        assert_eq!(status.selected, None);
-        assert!(status.on);
+        assert!(!matches!(step, Step::Lost(_)));
+        assert_eq!(aim.status().selected, Some(1));
     }
 
     #[test]
-    fn nearby_person_drops_selection() {
+    fn ghost_box_beside_a_close_person_keeps_selection() {
         let mut aim = following();
-        let people = [person(1, 100, 20, 60, 200), person(2, 170, 20, 60, 200)];
-        let step = aim.on_targets(&targets(1, &people), Some((500, 450)), &gimbal(), 100);
-        assert_eq!(step, Step::Lost(1));
-    }
-
-    #[test]
-    fn people_apart_keep_selection() {
-        let mut aim = following();
-        let people = [person(1, 100, 20, 60, 200), person(2, 260, 20, 60, 200)];
+        let people = [person(1, 0, 27, 178, 169), person(2, 194, 86, 62, 104)];
         let step = aim.on_targets(&targets(1, &people), Some((500, 450)), &gimbal(), 100);
         assert!(!matches!(step, Step::Lost(_)));
         assert_eq!(aim.status().selected, Some(1));
@@ -968,10 +950,37 @@ mod tests {
     }
 
     #[test]
-    fn person_just_below_drops_selection() {
+    fn person_just_below_keeps_selection() {
         let mut aim = following();
         let people = [person(1, 100, 20, 60, 100), person(2, 100, 130, 60, 100)];
         let step = aim.on_targets(&targets(1, &people), Some((500, 450)), &gimbal(), 100);
-        assert_eq!(step, Step::Lost(1));
+        assert!(!matches!(step, Step::Lost(_)));
+    }
+
+    #[test]
+    fn defaults_match_the_measured_turret() {
+        let config = AutoAimConfig::DEFAULT;
+        assert_eq!(config.pan_units_per_px, 1.05);
+        assert_eq!(config.tilt_units_per_px, 1.05);
+        assert_eq!(config.max_step_fraction, 0.6);
+        assert_eq!(config.max_jump, 1.0);
+    }
+
+    #[test]
+    fn body_hidden_by_the_barrel_counts_as_cut_off() {
+        let standing_behind_barrel = person(1, 141, 98, 47, 80);
+        assert_eq!(
+            aim_point(&standing_behind_barrel, 320, 240, &AutoAimConfig::DEFAULT),
+            (164.5, 133.5)
+        );
+    }
+
+    #[test]
+    fn whole_body_above_the_barrel_aims_at_the_chest_fraction() {
+        let small_full_body = person(1, 141, 40, 40, 100);
+        assert_eq!(
+            aim_point(&small_full_body, 320, 240, &AutoAimConfig::DEFAULT),
+            (161.0, 70.0)
+        );
     }
 }

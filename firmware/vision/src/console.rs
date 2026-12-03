@@ -20,7 +20,7 @@ const TX_BUFFER: i32 = 1024;
 const HELP: &str = "\
 help     list commands
 status   frame rate, stage timings, detections, turret link, memory
-boxes    current tracks as #id cx,cy wxh
+boxes    current tracks as #id cx,cy wxh score%
 people   enrolled people";
 
 pub fn start(shared: Arc<Shared>, link: Option<Link>) -> anyhow::Result<()> {
@@ -101,9 +101,9 @@ fn run(line: &str, shared: &Shared, link: Option<&Link>) {
             if boxes.is_empty() {
                 println!("no tracks");
             }
-            for (id, rect) in boxes {
+            for (id, rect, score) in boxes {
                 println!(
-                    "#{id} {},{} {}x{}",
+                    "#{id} {},{} {}x{} {score}%",
                     (i32::from(rect.x0) + i32::from(rect.x1)) / 2,
                     (i32::from(rect.y0) + i32::from(rect.y1)) / 2,
                     rect.width(),
