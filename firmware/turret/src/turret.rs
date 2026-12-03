@@ -89,6 +89,7 @@ impl Turret {
                 log::warn!("arm switch off, disarmed");
             }
 
+            state.tracking.sample(now_ms, &gimbal);
             while let Ok(input) = inputs.try_recv() {
                 match input {
                     Input::Command(command) => {
@@ -122,7 +123,7 @@ impl Turret {
                     }
                 }
             }
-            state.tracking.update(now_ms, &gimbal, &remote);
+            state.tracking.tick(now_ms, &remote);
 
             let phase_before = fire.phase();
             if let Some(blocked_us) = light_gate.take_blocked_us() {
@@ -183,7 +184,7 @@ impl State {
             gimbal: None,
             held_pusher_us: None,
             next_battery_ms: 0,
-            tracking: Tracking::new(config.auto_aim, config.gimbal),
+            tracking: Tracking::new(config.auto_aim),
         }
     }
 

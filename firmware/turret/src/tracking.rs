@@ -1,7 +1,6 @@
 use std::collections::VecDeque;
 
 use turret_core::auto_aim::{AutoAim, AutoAimConfig, AutoAimStatus, PositionHistory, Step};
-use turret_core::config::GimbalConfig;
 use turret_core::remote::RemoteEvent;
 use turret_proto::{Message, Targets};
 
@@ -11,24 +10,28 @@ use crate::gimbal::Gimbal;
 const LINK_TIMEOUT_MS: u64 = 1_500;
 const SAMPLE_PERIOD_MS: u64 = 20;
 const RETRY_PERIOD_MS: u64 = 1_000;
+const FAILURES_BEFORE_RETRY_PERIOD: u32 = 3;
+const FAILURE_LOG_PERIOD_MS: u64 = 1_000;
 const TARGETS_WINDOW_MS: u64 = 1_000;
 
 pub struct Tracking {
     auto_aim: AutoAim,
-    gimbal: GimbalConfig,
     history: PositionHistory,
     next_sample_ms: u64,
+    failed_reads: u32,
+    next_failure_log_ms: u64,
     last_heard_ms: Option<u64>,
     targets_at_ms: VecDeque<u64>,
 }
 
 impl Tracking {
-    pub fn new(auto_aim: AutoAimConfig, gimbal: GimbalConfig) -> Self {
+    pub fn new(config: AutoAimConfig) -> Self {
         Self {
-            auto_aim: AutoAim::new(auto_aim),
-            gimbal,
+            auto_aim: AutoAim::new(config),
             history: PositionHistory::new(),
             next_sample_ms: 0,
+            failed_reads: 0,
+            next_failure_log_ms: 0,
             last_heard_ms: None,
             targets_at_ms: VecDeque::new(),
         }
@@ -76,21 +79,37 @@ impl Tracking {
         }
     }
 
-    pub fn update(&mut self, now_ms: u64, gimbal: &Gimbal, remote: &Remote) {
+    pub fn sample(&mut self, now_ms: u64, gimbal: &Gimbal) {
         if !self.link_up(now_ms) {
             self.history.clear();
-        } else if now_ms >= self.next_sample_ms {
-            match gimbal.present_position() {
-                Ok(position) => {
-                    self.history.push(now_ms, position);
-                    self.next_sample_ms = now_ms + SAMPLE_PERIOD_MS;
-                }
-                Err(error) => {
+            return;
+        }
+        if now_ms < self.next_sample_ms {
+            return;
+        }
+        match gimbal.present_position() {
+            Ok(position) => {
+                self.history.push(now_ms, position);
+                self.failed_reads = 0;
+                self.next_sample_ms = now_ms + SAMPLE_PERIOD_MS;
+            }
+            Err(error) => {
+                self.failed_reads = self.failed_reads.saturating_add(1);
+                if now_ms >= self.next_failure_log_ms {
                     log::warn!("gimbal position read failed: {error}");
-                    self.next_sample_ms = now_ms + RETRY_PERIOD_MS;
+                    self.next_failure_log_ms = now_ms + FAILURE_LOG_PERIOD_MS;
                 }
+                self.next_sample_ms = now_ms
+                    + if self.failed_reads >= FAILURES_BEFORE_RETRY_PERIOD {
+                        RETRY_PERIOD_MS
+                    } else {
+                        SAMPLE_PERIOD_MS
+                    };
             }
         }
+    }
+
+    pub fn tick(&mut self, now_ms: u64, remote: &Remote) {
         if let Some(track) = self.auto_aim.tick(now_ms) {
             lost(track, remote);
         }
@@ -110,7 +129,7 @@ impl Tracking {
         };
         match self
             .auto_aim
-            .on_targets(targets, at_capture, &self.gimbal, heard_ms)
+            .on_targets(targets, at_capture, gimbal.config(), heard_ms)
         {
             Step::Hold => {}
             Step::Move(step) => {

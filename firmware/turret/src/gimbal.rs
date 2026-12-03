@@ -14,6 +14,7 @@ pub enum ReplyError {
     NoReply,
     Corrupt(StatusError),
     Flags(u8),
+    WrongServo(u8),
 }
 
 impl core::fmt::Display for ReplyError {
@@ -23,6 +24,7 @@ impl core::fmt::Display for ReplyError {
             Self::NoReply => write!(f, "no reply"),
             Self::Corrupt(error) => write!(f, "corrupt reply: {error:?}"),
             Self::Flags(flags) => write!(f, "servo reported error flags {flags:#04x}"),
+            Self::WrongServo(id) => write!(f, "reply came from servo {id}"),
         }
     }
 }
@@ -48,6 +50,10 @@ impl Gimbal {
             &Config::new().baudrate(Hertz(config.baud)),
         )?;
         Ok(Self { uart, config })
+    }
+
+    pub fn config(&self) -> &GimbalConfig {
+        &self.config
     }
 
     pub fn move_to(
@@ -108,6 +114,9 @@ impl Gimbal {
 
     fn read_position(&self, id: u8) -> Result<u16, ReplyError> {
         let status = self.read_registers(id, scs::PRESENT_POSITION, 2)?;
+        if status.id != id {
+            return Err(ReplyError::WrongServo(status.id));
+        }
         scs::position(&status).ok_or(ReplyError::Corrupt(StatusError::BadLength))
     }
 
