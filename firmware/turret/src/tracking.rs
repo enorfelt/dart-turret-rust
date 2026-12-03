@@ -124,9 +124,7 @@ impl Tracking {
         remote: &Remote,
     ) {
         let captured_ms = heard_ms.saturating_sub(u64::from(targets.age_ms));
-        let Some(at_capture) = self.history.at(captured_ms) else {
-            return;
-        };
+        let at_capture = self.history.at(captured_ms);
         match self
             .auto_aim
             .on_targets(targets, at_capture, gimbal.config(), heard_ms)

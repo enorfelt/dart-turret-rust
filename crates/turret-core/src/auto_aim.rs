@@ -11,6 +11,7 @@ pub struct AutoAimConfig {
     pub crowd_margin: f32,
     pub max_size_jump: f32,
     pub max_jump: f32,
+    pub max_step_fraction: f32,
     pub min_speed: u16,
     pub max_speed: u16,
     pub chest_fraction: f32,
@@ -29,6 +30,7 @@ impl AutoAimConfig {
         crowd_margin: 0.25,
         max_size_jump: 0.4,
         max_jump: 0.5,
+        max_step_fraction: 0.3,
         min_speed: 20,
         max_speed: 1000,
         chest_fraction: 0.3,
@@ -156,7 +158,7 @@ pub struct AutoAim {
     config: AutoAimConfig,
     on: bool,
     selected: Option<u8>,
-    last_box: Option<Person>,
+    last_box: Option<(Person, (u16, u16))>,
     last_seen_ms: u64,
     last_seq: Option<u16>,
     last_message_ms: Option<u64>,
@@ -209,7 +211,7 @@ impl AutoAim {
     pub fn on_targets(
         &mut self,
         targets: &Targets,
-        at_capture: (u16, u16),
+        at_capture: Option<(u16, u16)>,
         gimbal: &GimbalConfig,
         now_ms: u64,
     ) -> Step {
@@ -224,6 +226,9 @@ impl AutoAim {
         self.last_seq = Some(targets.seq);
         self.update_interval(now_ms);
 
+        let Some(at_capture) = at_capture else {
+            return Step::Hold;
+        };
         let Some(track) = self.selected.filter(|_| self.on) else {
             self.in_view = false;
             return Step::Hold;
@@ -235,8 +240,8 @@ impl AutoAim {
         self.in_view = true;
         self.last_seen_ms = now_ms;
 
-        let previous = self.last_box.replace(*selected);
-        if self.is_ambiguous(selected, previous.as_ref(), targets) {
+        let previous = self.last_box.replace((*selected, at_capture));
+        if self.is_ambiguous(selected, previous, at_capture, targets) {
             self.selected = None;
             self.last_box = None;
             self.in_view = false;
@@ -251,17 +256,20 @@ impl AutoAim {
             return Step::Hold;
         }
 
+        let max_shift = self.config.max_step_fraction * f32::from(selected.w);
         let (pan, pan_speed) = self.axis_move(
             at_capture.0,
-            error_x * self.config.pan_units_per_px,
-            gimbal.pan.min,
-            gimbal.pan.max,
+            error_x,
+            self.config.pan_units_per_px,
+            max_shift,
+            (gimbal.pan.min, gimbal.pan.max),
         );
         let (tilt, tilt_speed) = self.axis_move(
             at_capture.1,
-            error_y * self.config.tilt_units_per_px,
-            gimbal.tilt.min,
-            gimbal.tilt.max,
+            error_y,
+            self.config.tilt_units_per_px,
+            max_shift,
+            (gimbal.tilt.min, gimbal.tilt.max),
         );
         Step::Move(Move {
             pan,
@@ -292,8 +300,16 @@ impl AutoAim {
         self.last_message_ms = Some(now_ms);
     }
 
-    fn axis_move(&self, from: u16, delta_units: f32, min: u16, max: u16) -> (u16, u16) {
-        let target = round(f32::from(from) + self.config.gain * delta_units);
+    fn axis_move(
+        &self,
+        from: u16,
+        error_px: f32,
+        units_per_px: f32,
+        max_shift_px: f32,
+        (min, max): (u16, u16),
+    ) -> (u16, u16) {
+        let shift_px = (self.config.gain * error_px).clamp(-max_shift_px, max_shift_px);
+        let target = round(f32::from(from) + shift_px * units_per_px);
         let target = target.clamp(i32::from(min), i32::from(max)) as u16;
         let distance = u32::from(target.abs_diff(from));
         let interval = (self.interval_ms as u32).max(1);
@@ -307,7 +323,8 @@ impl AutoAim {
     fn is_ambiguous(
         &self,
         selected: &Person,
-        previous: Option<&Person>,
+        previous: Option<(Person, (u16, u16))>,
+        at_capture: (u16, u16),
         targets: &Targets,
     ) -> bool {
         let width = f32::from(selected.w);
@@ -326,7 +343,7 @@ impl AutoAim {
         if crowded {
             return true;
         }
-        let Some(previous) = previous else {
+        let Some((previous, previous_capture)) = previous else {
             return false;
         };
         let previous_height = f32::from(previous.h);
@@ -335,10 +352,14 @@ impl AutoAim {
         } else {
             abs(f32::from(selected.h) - previous_height) / previous_height
         };
+        let panned = f32::from(at_capture.0) - f32::from(previous_capture.0);
+        let tilted = f32::from(at_capture.1) - f32::from(previous_capture.1);
         let dx = (f32::from(selected.x) + width / 2.0)
-            - (f32::from(previous.x) + f32::from(previous.w) / 2.0);
+            - (f32::from(previous.x) + f32::from(previous.w) / 2.0)
+            + panned / self.config.pan_units_per_px;
         let dy = (f32::from(selected.y) + f32::from(selected.h) / 2.0)
-            - (f32::from(previous.y) + f32::from(previous.h) / 2.0);
+            - (f32::from(previous.y) + f32::from(previous.h) / 2.0)
+            + tilted / self.config.tilt_units_per_px;
         let limit = self.config.max_jump * f32::from(previous.w);
         size_jump > self.config.max_size_jump || dx * dx + dy * dy > limit * limit
     }
@@ -388,7 +409,7 @@ mod tests {
     }
 
     fn at_chest(x: u16, y: u16) -> Person {
-        person(1, x - 30, y - 30, 60, 100)
+        person(1, x - 60, y - 30, 120, 100)
     }
 
     #[test]
@@ -501,7 +522,7 @@ mod tests {
         aim.set(false, None, 0);
         let step = aim.on_targets(
             &targets(1, &[at_chest(200, 120)]),
-            (500, 450),
+            Some((500, 450)),
             &gimbal(),
             100,
         );
@@ -513,7 +534,7 @@ mod tests {
         let mut aim = following();
         let step = aim.on_targets(
             &targets(1, &[at_chest(163, 117)]),
-            (500, 450),
+            Some((500, 450)),
             &gimbal(),
             100,
         );
@@ -525,7 +546,7 @@ mod tests {
         let mut aim = following();
         let step = aim.on_targets(
             &targets(1, &[at_chest(200, 120)]),
-            (500, 450),
+            Some((500, 450)),
             &gimbal(),
             100,
         );
@@ -542,7 +563,7 @@ mod tests {
         let mut aim = following();
         let step = aim.on_targets(
             &targets(1, &[at_chest(160, 160)]),
-            (500, 450),
+            Some((500, 450)),
             &gimbal(),
             100,
         );
@@ -557,7 +578,7 @@ mod tests {
         let mut aim = following();
         let step = aim.on_targets(
             &targets(1, &[at_chest(160, 220)]),
-            (500, 598),
+            Some((500, 598)),
             &gimbal(),
             100,
         );
@@ -572,7 +593,7 @@ mod tests {
         let mut aim = following();
         let step = aim.on_targets(
             &targets(1, &[at_chest(200, 120)]),
-            (500, 450),
+            Some((500, 450)),
             &gimbal(),
             100,
         );
@@ -586,12 +607,12 @@ mod tests {
     fn interval_follows_the_message_rate() {
         let mut aim = following();
         let people = [at_chest(200, 120)];
-        aim.on_targets(&targets(1, &people), (500, 450), &gimbal(), 100);
+        aim.on_targets(&targets(1, &people), Some((500, 450)), &gimbal(), 100);
         let mut speed = 0;
         for i in 0..40u16 {
             let step = aim.on_targets(
                 &targets(2 + i, &people),
-                (500, 450),
+                Some((500, 450)),
                 &gimbal(),
                 200 + u64::from(i) * 100,
             );
@@ -605,8 +626,8 @@ mod tests {
     #[test]
     fn uses_the_frame_size_not_320x240() {
         let mut aim = following();
-        let p = person(1, 330, 180, 60, 200);
-        let step = aim.on_targets(&frame(640, 480, 1, &[p]), (500, 450), &gimbal(), 100);
+        let p = person(1, 300, 180, 120, 200);
+        let step = aim.on_targets(&frame(640, 480, 1, &[p]), Some((500, 450)), &gimbal(), 100);
         match step {
             Step::Move(m) => assert_eq!((m.pan, m.tilt), (519, 450)),
             other => panic!("{other:?}"),
@@ -617,14 +638,14 @@ mod tests {
     fn stale_or_duplicate_seq_holds() {
         let mut aim = following();
         let people = [at_chest(200, 120)];
-        let first = aim.on_targets(&targets(5, &people), (500, 450), &gimbal(), 100);
+        let first = aim.on_targets(&targets(5, &people), Some((500, 450)), &gimbal(), 100);
         assert!(matches!(first, Step::Move(_)));
         assert_eq!(
-            aim.on_targets(&targets(5, &people), (500, 450), &gimbal(), 200),
+            aim.on_targets(&targets(5, &people), Some((500, 450)), &gimbal(), 200),
             Step::Hold
         );
         assert_eq!(
-            aim.on_targets(&targets(4, &people), (500, 450), &gimbal(), 300),
+            aim.on_targets(&targets(4, &people), Some((500, 450)), &gimbal(), 300),
             Step::Hold
         );
     }
@@ -633,8 +654,8 @@ mod tests {
     fn seq_wrap_counts_as_newer() {
         let mut aim = following();
         let people = [at_chest(200, 120)];
-        aim.on_targets(&targets(65535, &people), (500, 450), &gimbal(), 100);
-        let step = aim.on_targets(&targets(0, &people), (500, 450), &gimbal(), 200);
+        aim.on_targets(&targets(65535, &people), Some((500, 450)), &gimbal(), 100);
+        let step = aim.on_targets(&targets(0, &people), Some((500, 450)), &gimbal(), 200);
         assert!(matches!(step, Step::Move(_)));
     }
 
@@ -642,7 +663,7 @@ mod tests {
     fn overlapping_person_drops_selection() {
         let mut aim = following();
         let people = [person(1, 100, 20, 60, 200), person(2, 140, 20, 60, 200)];
-        let step = aim.on_targets(&targets(1, &people), (500, 450), &gimbal(), 100);
+        let step = aim.on_targets(&targets(1, &people), Some((500, 450)), &gimbal(), 100);
         assert_eq!(step, Step::Lost(1));
         let status = aim.status();
         assert_eq!(status.selected, None);
@@ -653,7 +674,7 @@ mod tests {
     fn nearby_person_drops_selection() {
         let mut aim = following();
         let people = [person(1, 100, 20, 60, 200), person(2, 170, 20, 60, 200)];
-        let step = aim.on_targets(&targets(1, &people), (500, 450), &gimbal(), 100);
+        let step = aim.on_targets(&targets(1, &people), Some((500, 450)), &gimbal(), 100);
         assert_eq!(step, Step::Lost(1));
     }
 
@@ -661,7 +682,7 @@ mod tests {
     fn people_apart_keep_selection() {
         let mut aim = following();
         let people = [person(1, 100, 20, 60, 200), person(2, 260, 20, 60, 200)];
-        let step = aim.on_targets(&targets(1, &people), (500, 450), &gimbal(), 100);
+        let step = aim.on_targets(&targets(1, &people), Some((500, 450)), &gimbal(), 100);
         assert!(!matches!(step, Step::Lost(_)));
         assert_eq!(aim.status().selected, Some(1));
     }
@@ -671,13 +692,13 @@ mod tests {
         let mut aim = following();
         aim.on_targets(
             &targets(1, &[person(1, 100, 20, 60, 200)]),
-            (500, 450),
+            Some((500, 450)),
             &gimbal(),
             100,
         );
         let step = aim.on_targets(
             &targets(2, &[person(1, 100, 20, 60, 290)]),
-            (500, 450),
+            Some((500, 450)),
             &gimbal(),
             200,
         );
@@ -689,13 +710,13 @@ mod tests {
         let mut aim = following();
         aim.on_targets(
             &targets(1, &[person(1, 100, 20, 60, 200)]),
-            (500, 450),
+            Some((500, 450)),
             &gimbal(),
             100,
         );
         let step = aim.on_targets(
             &targets(2, &[person(1, 140, 20, 60, 200)]),
-            (500, 450),
+            Some((500, 450)),
             &gimbal(),
             200,
         );
@@ -707,13 +728,13 @@ mod tests {
         let mut aim = following();
         aim.on_targets(
             &targets(1, &[person(1, 100, 20, 60, 200)]),
-            (500, 450),
+            Some((500, 450)),
             &gimbal(),
             100,
         );
         let step = aim.on_targets(
             &targets(2, &[person(1, 115, 20, 60, 220)]),
-            (500, 450),
+            Some((500, 450)),
             &gimbal(),
             200,
         );
@@ -721,15 +742,107 @@ mod tests {
     }
 
     #[test]
+    fn person_standing_still_while_the_gimbal_panned_keeps_selection() {
+        let mut aim = following();
+        aim.on_targets(
+            &targets(1, &[person(1, 100, 20, 60, 200)]),
+            Some((500, 450)),
+            &gimbal(),
+            100,
+        );
+        let step = aim.on_targets(
+            &targets(2, &[person(1, 50, 20, 60, 200)]),
+            Some((530, 450)),
+            &gimbal(),
+            200,
+        );
+        assert!(!matches!(step, Step::Lost(_)), "{step:?}");
+    }
+
+    #[test]
+    fn person_standing_still_while_the_gimbal_tilted_keeps_selection() {
+        let mut aim = following();
+        aim.on_targets(
+            &targets(1, &[person(1, 130, 60, 60, 150)]),
+            Some((500, 450)),
+            &gimbal(),
+            100,
+        );
+        let step = aim.on_targets(
+            &targets(2, &[person(1, 130, 10, 60, 150)]),
+            Some((500, 480)),
+            &gimbal(),
+            200,
+        );
+        assert!(!matches!(step, Step::Lost(_)), "{step:?}");
+    }
+
+    #[test]
+    fn person_jumping_against_the_gimbal_motion_drops_selection() {
+        let mut aim = following();
+        aim.on_targets(
+            &targets(1, &[person(1, 100, 20, 60, 200)]),
+            Some((500, 450)),
+            &gimbal(),
+            100,
+        );
+        let step = aim.on_targets(
+            &targets(2, &[person(1, 120, 20, 60, 200)]),
+            Some((530, 450)),
+            &gimbal(),
+            200,
+        );
+        assert_eq!(step, Step::Lost(1));
+    }
+
+    #[test]
+    fn negative_units_per_px_mirrors_the_move_and_the_motion_check() {
+        let mut aim = AutoAim::new(AutoAimConfig {
+            pan_units_per_px: -0.6,
+            ..CFG
+        });
+        aim.set(true, Some(1), 0);
+        let step = aim.on_targets(
+            &targets(1, &[at_chest(200, 120)]),
+            Some((500, 450)),
+            &gimbal(),
+            100,
+        );
+        assert!(matches!(step, Step::Move(m) if m.pan == 481), "{step:?}");
+        let step = aim.on_targets(
+            &targets(2, &[person(1, 108, 90, 120, 100)]),
+            Some((481, 450)),
+            &gimbal(),
+            200,
+        );
+        assert!(!matches!(step, Step::Lost(_)), "{step:?}");
+    }
+
+    #[test]
+    fn correction_is_capped_to_a_fraction_of_the_box_width() {
+        let mut aim = following();
+        let step = aim.on_targets(
+            &targets(1, &[person(1, 170, 90, 60, 100)]),
+            Some((500, 450)),
+            &gimbal(),
+            100,
+        );
+        match step {
+            Step::Move(m) => assert_eq!((m.pan, m.tilt), (511, 450)),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
     fn missing_track_times_out() {
         let mut aim = following();
         let other = [person(2, 100, 20, 60, 200)];
         assert_eq!(
-            aim.on_targets(&targets(1, &other), (500, 450), &gimbal(), 100),
+            aim.on_targets(&targets(1, &other), Some((500, 450)), &gimbal(), 100),
             Step::Hold
         );
         assert_eq!(
-            aim.on_targets(&targets(2, &other), (500, 450), &gimbal(), 300),
+            aim.on_targets(&targets(2, &other), Some((500, 450)), &gimbal(), 300),
             Step::Hold
         );
         assert!(!aim.status().in_view);
@@ -751,7 +864,7 @@ mod tests {
         let mut aim = following();
         aim.on_targets(
             &targets(1, &[at_chest(200, 120)]),
-            (500, 450),
+            Some((500, 450)),
             &gimbal(),
             100,
         );
@@ -763,7 +876,7 @@ mod tests {
         let mut aim = following();
         aim.on_targets(
             &targets(1, &[at_chest(200, 120)]),
-            (500, 450),
+            Some((500, 450)),
             &gimbal(),
             100,
         );
@@ -782,8 +895,8 @@ mod tests {
     fn vision_reboot_restarts_the_sequence() {
         let mut aim = following();
         let people = [at_chest(200, 120)];
-        aim.on_targets(&targets(1000, &people), (500, 450), &gimbal(), 100);
-        let step = aim.on_targets(&targets(1, &people), (500, 450), &gimbal(), 2000);
+        aim.on_targets(&targets(1000, &people), Some((500, 450)), &gimbal(), 100);
+        let step = aim.on_targets(&targets(1, &people), Some((500, 450)), &gimbal(), 2000);
         assert!(matches!(step, Step::Move(_)));
     }
 
@@ -791,8 +904,8 @@ mod tests {
     fn long_gap_does_not_skew_the_interval() {
         let mut aim = following();
         let people = [at_chest(200, 120)];
-        aim.on_targets(&targets(1000, &people), (500, 450), &gimbal(), 100);
-        let step = aim.on_targets(&targets(1, &people), (500, 450), &gimbal(), 2000);
+        aim.on_targets(&targets(1000, &people), Some((500, 450)), &gimbal(), 100);
+        let step = aim.on_targets(&targets(1, &people), Some((500, 450)), &gimbal(), 2000);
         match step {
             Step::Move(m) => assert_eq!(m.pan_speed, 111),
             other => panic!("{other:?}"),
@@ -804,13 +917,13 @@ mod tests {
         let mut aim = following();
         aim.on_targets(
             &targets(1, &[person(1, 100, 20, 60, 0)]),
-            (500, 450),
+            Some((500, 450)),
             &gimbal(),
             100,
         );
         let step = aim.on_targets(
             &targets(2, &[person(1, 100, 20, 60, 10)]),
-            (500, 450),
+            Some((500, 450)),
             &gimbal(),
             200,
         );
@@ -821,12 +934,30 @@ mod tests {
     fn seq_is_tracked_while_off() {
         let mut aim = AutoAim::new(CFG);
         let people = [at_chest(200, 120)];
-        aim.on_targets(&targets(5, &people), (500, 450), &gimbal(), 100);
+        aim.on_targets(&targets(5, &people), Some((500, 450)), &gimbal(), 100);
         aim.set(true, Some(1), 150);
         assert_eq!(
-            aim.on_targets(&targets(5, &people), (500, 450), &gimbal(), 200),
+            aim.on_targets(&targets(5, &people), Some((500, 450)), &gimbal(), 200),
             Step::Hold
         );
+    }
+
+    #[test]
+    fn message_without_a_position_sample_is_counted_but_holds() {
+        let mut aim = following();
+        let people = [at_chest(200, 120)];
+        assert_eq!(
+            aim.on_targets(&targets(5, &people), None, &gimbal(), 100),
+            Step::Hold
+        );
+        assert_eq!(
+            aim.on_targets(&targets(5, &people), Some((500, 450)), &gimbal(), 200),
+            Step::Hold
+        );
+        assert!(matches!(
+            aim.on_targets(&targets(6, &people), Some((500, 450)), &gimbal(), 300),
+            Step::Move(_)
+        ));
     }
 
     #[test]
@@ -840,7 +971,7 @@ mod tests {
     fn person_just_below_drops_selection() {
         let mut aim = following();
         let people = [person(1, 100, 20, 60, 100), person(2, 100, 130, 60, 100)];
-        let step = aim.on_targets(&targets(1, &people), (500, 450), &gimbal(), 100);
+        let step = aim.on_targets(&targets(1, &people), Some((500, 450)), &gimbal(), 100);
         assert_eq!(step, Step::Lost(1));
     }
 }
