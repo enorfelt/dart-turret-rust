@@ -87,6 +87,28 @@ describe('CommandQueue', () => {
     expect(sent).toEqual([aim(1), { op: 'disarm' }]);
   });
 
+  it('keeps a queued auto-aim off after a disarm and drops a queued auto-aim on', async () => {
+    const { queue, sent, completeWrite } = harness();
+    const off: Command = { op: 'auto-aim', on: false, track: null };
+    const on: Command = { op: 'auto-aim', on: true, track: 3 };
+
+    queue.push(aim(1));
+    queue.push(off);
+    queue.push({ op: 'disarm' });
+    await completeWrite();
+    await completeWrite();
+    await completeWrite();
+    expect(sent).toEqual([aim(1), { op: 'disarm' }, off]);
+
+    queue.push(aim(2));
+    queue.push(on);
+    queue.push({ op: 'disarm' });
+    await completeWrite();
+    await completeWrite();
+    await completeWrite();
+    expect(sent).toEqual([aim(1), { op: 'disarm' }, off, aim(2), { op: 'disarm' }]);
+  });
+
   it('sends cease fire ahead of queued commands and drops queued fire', async () => {
     const { queue, sent, completeWrite } = harness();
 

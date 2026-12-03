@@ -23,6 +23,7 @@ const withFlags = (flags: number, selected = 0xff) => [
 const VISION_UP = 0b1110;
 const AUTO_AIM_ON = 0b11110;
 const TARGET_LOST = [0x06, 0x04];
+const MOVE_FAILED = [0x05];
 
 const settle = async () => {
   await vi.advanceTimersByTimeAsync(0);
@@ -95,6 +96,19 @@ describe('AutoAim', () => {
     expect(turretLink.written).toEqual([[0x07, 0, 0xff]]);
   });
 
+  it('offers each person to follow only while on with several people in view', async () => {
+    const { autoAim } = await create();
+    turretLink.notifyState(withFlags(VISION_UP));
+    visionLink.send(frameWith(4, 5));
+    expect(autoAim.choices()).toEqual([]);
+
+    turretLink.notifyState(withFlags(AUTO_AIM_ON));
+    expect(autoAim.choices()).toEqual([4, 5]);
+
+    visionLink.send(frameWith(4));
+    expect(autoAim.choices()).toEqual([]);
+  });
+
   it('sends nothing for a selection while off', async () => {
     const { autoAim } = await create();
     turretLink.notifyState(withFlags(VISION_UP));
@@ -126,6 +140,17 @@ describe('AutoAim', () => {
     turretLink.notifyState(withFlags(VISION_UP));
     expect(autoAim.available()).toBe(true);
     visionLink.drop();
+    expect(autoAim.available()).toBe(false);
+  });
+
+  it('is unavailable while the video is stale', async () => {
+    const { autoAim } = await create();
+    turretLink.notifyState(withFlags(VISION_UP));
+    visionLink.send(frameWith(4));
+    expect(autoAim.available()).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(STALE_AFTER_MS + 250);
+
     expect(autoAim.available()).toBe(false);
   });
 
@@ -170,6 +195,35 @@ describe('AutoAim', () => {
     expect(autoAim.notice()).toBe('Target lost');
 
     await vi.advanceTimersByTimeAsync(2000);
+    expect(autoAim.notice()).toBe('Tap a person');
+  });
+
+  it('does not show target lost when the event scrolls out of the log', async () => {
+    const { autoAim } = await create();
+    turretLink.notifyState(withFlags(AUTO_AIM_ON));
+    visionLink.send(frameWith(4, 5));
+    turretLink.notifyEvent(TARGET_LOST);
+    await vi.advanceTimersByTimeAsync(2250);
+    expect(autoAim.notice()).toBe('Tap a person');
+
+    for (let i = 0; i < 60; i++) turretLink.notifyEvent(MOVE_FAILED);
+    await vi.advanceTimersByTimeAsync(250);
+
+    expect(autoAim.notice()).toBe('Tap a person');
+  });
+
+  it('clears target lost when auto-aim turns off', async () => {
+    const { autoAim } = await create();
+    turretLink.notifyState(withFlags(AUTO_AIM_ON));
+    visionLink.send(frameWith(4, 5));
+    turretLink.notifyEvent(TARGET_LOST);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(autoAim.notice()).toBe('Target lost');
+
+    turretLink.notifyState(withFlags(VISION_UP));
+    await vi.advanceTimersByTimeAsync(250);
+    turretLink.notifyState(withFlags(AUTO_AIM_ON));
+
     expect(autoAim.notice()).toBe('Tap a person');
   });
 

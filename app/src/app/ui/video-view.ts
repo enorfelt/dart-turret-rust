@@ -52,6 +52,21 @@ const KIND_COLORS: Record<BoxKind, string> = {
         >
           Auto-aim
         </button>
+        @if (autoAim.choices().length > 0) {
+          <ul class="follow" aria-label="People in view">
+            @for (id of autoAim.choices(); track id) {
+              <li>
+                <button
+                  type="button"
+                  [attr.aria-pressed]="id === autoAim.selected()"
+                  (click)="autoAim.select(id)"
+                >
+                  Follow #{{ id }}
+                </button>
+              </li>
+            }
+          </ul>
+        }
         @if (notice(); as notice) {
           <p class="notice" aria-live="polite">{{ notice }}</p>
         }
@@ -111,6 +126,28 @@ const KIND_COLORS: Record<BoxKind, string> = {
 
     .auto-aim:disabled {
       opacity: 0.5;
+    }
+
+    .follow {
+      position: absolute;
+      top: 8px;
+      left: 8px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      max-width: calc(100% - 128px);
+      margin: 0;
+      padding: 0;
+      list-style: none;
+    }
+
+    .follow button {
+      background: rgb(0 0 0 / 70%);
+    }
+
+    .follow button[aria-pressed='true'] {
+      border-color: var(--fire);
+      color: var(--fire);
     }
 
     .stale canvas {

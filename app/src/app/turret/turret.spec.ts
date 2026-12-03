@@ -196,7 +196,10 @@ describe('Turret', () => {
     document.dispatchEvent(new Event('visibilitychange'));
     await settle();
 
-    expect(link.written).toEqual([[0x06, 0x00, 0x00]]);
+    expect(link.written).toEqual([
+      [0x06, 0x00, 0x00],
+      [0x07, 0, 0xff],
+    ]);
   });
 
   it('sends nothing while disconnected', async () => {
@@ -218,7 +221,7 @@ describe('Turret', () => {
     await settle();
 
     expect(turret.armed()).toBe(true);
-    expect(link.written).toEqual([[0x02]]);
+    expect(link.written).toEqual([[0x02], [0x07, 0, 0xff]]);
   });
 
   it('disarms and then turns auto-aim off when the page is hidden', async () => {
@@ -245,7 +248,7 @@ describe('Turret', () => {
     expect(link.written).toEqual([[0x07, 0, 0xff]]);
   });
 
-  it('does not send disarm on hide when already safe', async () => {
+  it('only turns auto-aim off on hide when already safe, even if it reads off', async () => {
     await connected();
     link.notifyState(IDLE_STATE);
     const document = TestBed.inject(DOCUMENT);
@@ -254,7 +257,7 @@ describe('Turret', () => {
     document.dispatchEvent(new Event('visibilitychange'));
     await settle();
 
-    expect(link.written).toEqual([]);
+    expect(link.written).toEqual([[0x07, 0, 0xff]]);
   });
 
   it('marks the link lost and reconnects to the same device', async () => {

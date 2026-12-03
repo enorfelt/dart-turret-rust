@@ -86,7 +86,7 @@ export class Turret {
       } else if (this.connected() && this.heldPusherUs() !== null) {
         this.queue.push({ op: 'pusher', pulseUs: null });
       }
-      if (this.connected() && this.state()?.autoAim) {
+      if (this.connected()) {
         this.queue.push({ op: 'auto-aim', on: false, track: null });
       }
     };

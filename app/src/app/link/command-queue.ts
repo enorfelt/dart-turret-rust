@@ -12,7 +12,10 @@ export class CommandQueue {
   push(command: Command): void {
     switch (command.op) {
       case 'disarm':
-        this.pending = [command];
+        this.pending = [
+          command,
+          ...this.pending.filter((queued) => queued.op === 'auto-aim' && !queued.on),
+        ];
         break;
       case 'cease-fire':
         this.pending = [command, ...this.pending.filter((queued) => queued.op !== 'fire')];

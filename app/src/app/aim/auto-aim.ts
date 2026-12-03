@@ -18,14 +18,22 @@ export class AutoAim {
     () =>
       this.turret.connected() &&
       this.turret.state()?.visionLink === true &&
-      this.vision.connection() === 'live',
+      this.vision.connection() === 'live' &&
+      !isStale(this.vision.receivedAt(), this.now()),
   );
   readonly on = computed(() => this.turret.state()?.autoAim === true);
   readonly selected = computed(() => this.turret.state()?.selectedTrack ?? null);
+  private readonly people = computed(() =>
+    (this.vision.frame()?.boxes ?? [])
+      .filter((box) => box.kind === 'person')
+      .map((box) => box.track),
+  );
+  readonly choices = computed(() => (this.on() && this.people().length > 1 ? this.people() : []));
   readonly notice = computed(() => {
+    if (!this.on()) return null;
     const lostAt = this.lostAt();
     if (lostAt !== null && this.now() - lostAt < TARGET_LOST_NOTICE_MS) return 'Target lost';
-    return this.on() && this.selected() === null ? 'Tap a person' : null;
+    return this.selected() === null ? 'Tap a person' : null;
   });
 
   constructor() {
@@ -37,8 +45,8 @@ export class AutoAim {
     if (this.on()) {
       this.turret.setAutoAim(false, null);
     } else if (this.available()) {
-      const people = (this.vision.frame()?.boxes ?? []).filter((box) => box.kind === 'person');
-      this.turret.setAutoAim(true, people.length === 1 ? people[0].track : null);
+      const people = this.people();
+      this.turret.setAutoAim(true, people.length === 1 ? people[0] : null);
     }
   }
 
@@ -52,6 +60,7 @@ export class AutoAim {
     this.noteTargetLost(now);
     if (!this.on()) {
       this.offSent = false;
+      this.lostAt.set(null);
       return;
     }
     const videoBad = this.vision.connection() !== 'live' || isStale(this.vision.receivedAt(), now);
@@ -65,7 +74,7 @@ export class AutoAim {
     const id = this.newestLostId();
     if (id === this.lastLostId) return;
     this.lastLostId = id;
-    this.lostAt.set(now);
+    if (id !== null) this.lostAt.set(now);
   }
 
   private newestLostId(): number | null {
