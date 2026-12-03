@@ -8,7 +8,7 @@ use esp_idf_svc::hal::cpu::Core;
 use esp_idf_svc::hal::delay::FreeRtos;
 use esp_idf_svc::hal::task::thread::ThreadSpawnConfiguration;
 use esp_idf_svc::sys::esp_timer_get_time;
-use turret_proto::{Message, Person, Targets};
+use turret_proto::{Message, Person, Targets, MAX_PEOPLE};
 use vision_core::config::VisionConfig;
 use vision_core::enroll::{EnrollError, Enrollment, Step, Target};
 use vision_core::gallery::best_matches;
@@ -318,16 +318,16 @@ impl Pipeline {
             .tracks()
             .iter()
             .filter_map(|track| {
-                let rect = track.rect;
-                Some(Person {
-                    track: track.id,
-                    score: self.person_scores[track.detection?],
-                    x: rect.x0.max(0) as u16,
-                    y: rect.y0.max(0) as u16,
-                    w: rect.width() as u16,
-                    h: rect.height() as u16,
-                })
+                let score = self.person_scores[track.detection?];
+                Some(person(
+                    track.id,
+                    score,
+                    track.rect,
+                    image.width(),
+                    image.height(),
+                ))
             })
+            .take(MAX_PEOPLE)
             .collect();
         self.targets_seq = self.targets_seq.wrapping_add(1);
         let age_us = unsafe { esp_timer_get_time() } - image.captured_us();
@@ -527,6 +527,20 @@ impl Pipeline {
 
     fn publish_people(&self) {
         *self.shared.people.lock().unwrap() = summarize(&self.vision.people);
+    }
+}
+
+fn person(track: u8, score: u8, rect: Rect, width: u16, height: u16) -> Person {
+    let clamp = |value: i16, max: u16| i32::from(value).clamp(0, i32::from(max)) as u16;
+    let (x0, x1) = (clamp(rect.x0, width), clamp(rect.x1, width));
+    let (y0, y1) = (clamp(rect.y0, height), clamp(rect.y1, height));
+    Person {
+        track,
+        score,
+        x: x0,
+        y: y0,
+        w: x1.saturating_sub(x0),
+        h: y1.saturating_sub(y0),
     }
 }
 

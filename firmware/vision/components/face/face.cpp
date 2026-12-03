@@ -17,7 +17,7 @@ struct face_embedder {
 };
 
 struct person_detector {
-    PedestrianDetect model;
+    PedestrianDetect model{PedestrianDetect::PICO_S8_V1, false};
 };
 
 static dl::image::img_t to_img(const face_image_t *image)
