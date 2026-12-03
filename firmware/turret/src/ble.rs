@@ -10,7 +10,7 @@ use esp_idf_svc::ble::{
     ensure_addr, BleDriver, BleError, BleSecurity, BleUuid, ConnHandle, CONN_HANDLE_NONE,
 };
 use esp_idf_svc::gatt_services;
-use esp_idf_svc::hal::modem::Modem;
+use esp_idf_svc::hal::modem::BluetoothModem;
 use esp_idf_svc::sys;
 use turret_core::remote::{self, CommandError, RemoteEvent, StateSnapshot, STATE_LEN};
 
@@ -69,7 +69,11 @@ impl Remote {
     }
 }
 
-pub fn start(modem: Modem<'static>, inputs: Sender<Input>, passkey: u32) -> anyhow::Result<Remote> {
+pub fn start(
+    modem: BluetoothModem<'static>,
+    inputs: Sender<Input>,
+    passkey: u32,
+) -> anyhow::Result<Remote> {
     let mut driver = BleDriver::new_with_services(modem, &SERVICES)?;
     driver.set_security(&BleSecurity {
         io_cap: sys::BLE_HS_IO_DISPLAY_ONLY as u8,

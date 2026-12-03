@@ -71,6 +71,7 @@ pub enum Command {
     },
     Pusher(Option<u16>),
     Unpair,
+    Link,
     Help,
 }
 
@@ -143,6 +144,8 @@ fn parse_console(line: &str) -> Result<Command, ParseError> {
         Command::Status
     } else if verb.eq_ignore_ascii_case("unpair") {
         Command::Unpair
+    } else if verb.eq_ignore_ascii_case("link") {
+        Command::Link
     } else if verb.eq_ignore_ascii_case("help") {
         Command::Help
     } else if verb.eq_ignore_ascii_case("ping") {
@@ -318,6 +321,12 @@ mod tests {
         assert_eq!(parse("help"), Ok(Command::Help));
         assert_eq!(parse("ping 1"), Ok(Command::Ping(1)));
         assert_eq!(parse("Unpair"), Ok(Command::Unpair));
+    }
+
+    #[test]
+    fn parses_link() {
+        assert_eq!(parse("link"), Ok(Command::Link));
+        assert_eq!(parse("LINK"), Ok(Command::Link));
     }
 
     #[test]

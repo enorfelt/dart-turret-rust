@@ -36,7 +36,7 @@ The controller board is a Freenove ESP32-S3 WROOM (octal PSRAM, so GPIO 33–37 
 
 ### Firmware structure
 
-Hardware-independent logic is in `crates/turret-core` and unit-tested on the host: the SCS protocol, pulse/duty maths, battery maths, the command parser and the fire sequencer. The firmware runs one 5 ms control loop that owns all actuators. A console thread reads lines from USB-Serial-JTAG and the NimBLE host task decodes Command writes; both send commands over one channel. The loop publishes state snapshots and fire events to a `ble` thread, which rate-limits and notifies them, so no BLE call runs in the control loop. A BLE disconnect disarms. The light gate ISR only stores timestamps in atomics.
+Hardware-independent logic is in `crates/turret-core` and unit-tested on the host: the SCS protocol, pulse/duty maths, battery maths, the command parser and the fire sequencer. The firmware runs one 5 ms control loop that owns all actuators. A console thread reads lines from USB-Serial-JTAG and the NimBLE host task decodes Command writes; both send commands over one channel. The ESP-NOW receive callback decodes messages from the vision node onto the same channel, and the startup log prints the turret's station MAC, which is the vision node's `TURRET_MAC`. The loop publishes state snapshots and fire events to a `ble` thread, which rate-limits and notifies them, so no BLE call runs in the control loop. A BLE disconnect disarms. The light gate ISR only stores timestamps in atomics.
 
 The fire sequencer is a non-blocking state machine: spin up → push → retract → (next shot) → linear spin-down → cooldown. It refuses to fire while disarmed, busy, cooling down, or with zero speed. Bursts and auto fire are capped at `max_shots`. Disarm cuts the throttle and retracts the pusher immediately.
 
@@ -59,6 +59,7 @@ Open with `espflash monitor` (or `cargo run`). Typed characters are echoed; Ente
 | `F;0` | Cease fire after the current shot |
 | `B` | Battery voltage, percent and health |
 | `unpair` | Forget all bonded phones |
+| `link` | When the vision node was last heard and how many `Targets` arrived in the last second: `vision heard N ms ago, M targets/s` |
 
 ### Vision node (`firmware/vision`)
 

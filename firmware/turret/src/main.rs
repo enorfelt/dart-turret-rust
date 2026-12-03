@@ -5,6 +5,7 @@ mod board;
 mod console;
 mod gimbal;
 mod light_gate;
+mod link;
 mod turret;
 
 use std::sync::mpsc;
@@ -13,6 +14,7 @@ use esp_idf_svc::hal::gpio::{PinDriver, Pull};
 use esp_idf_svc::hal::peripherals::Peripherals;
 use esp_idf_svc::nvs::EspDefaultNvsPartition;
 use turret_core::config::TurretConfig;
+use turret_proto::{parse_key, parse_mac};
 
 use crate::actuators::{ActuatorPins, Actuators};
 use crate::battery::BatteryMonitor;
@@ -24,6 +26,16 @@ use crate::turret::Turret;
 const PASSKEY: u32 = parse_passkey(env!(
     "TURRET_BLE_PASSKEY",
     "set TURRET_BLE_PASSKEY to the 6-digit BLE pairing passkey before building"
+));
+
+const VISION_MAC: [u8; 6] = parse_mac(env!(
+    "VISION_MAC",
+    "set VISION_MAC to the vision node's softAP MAC (aa:bb:cc:dd:ee:ff) before building"
+));
+
+const DART_LINK_KEY: [u8; 16] = parse_key(env!(
+    "DART_LINK_KEY",
+    "set DART_LINK_KEY to the ESP-NOW link key (32 hex digits) before building"
 ));
 
 fn main() -> anyhow::Result<()> {
@@ -55,7 +67,9 @@ fn main() -> anyhow::Result<()> {
     let battery = BatteryMonitor::new(peripherals.adc1, board.battery, config.battery)?;
 
     let (inputs, received) = mpsc::channel();
-    let remote = ble::start(peripherals.modem, inputs.clone(), PASSKEY)?;
+    let (wifi_modem, bluetooth_modem) = peripherals.modem.split();
+    let remote = ble::start(bluetooth_modem, inputs.clone(), PASSKEY)?;
+    link::start(wifi_modem, inputs.clone(), VISION_MAC, DART_LINK_KEY)?;
     console::start(inputs)?;
 
     Turret {

@@ -21,6 +21,7 @@ anyhow = "1"
 log = "0.4"
 esp-idf-svc = "0.53"
 turret-core = { path = "../../crates/turret-core" }
+turret-proto = { path = "../../crates/turret-proto" }
 
 [build-dependencies]
 embuild = "0.33"

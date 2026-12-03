@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::sync::mpsc::Receiver;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -9,6 +10,7 @@ use turret_core::command::Command;
 use turret_core::config::TurretConfig;
 use turret_core::fire::{Event, FireControl, Phase, Rejection};
 use turret_core::remote::{RemoteEvent, StateSnapshot};
+use turret_proto::Message;
 
 use crate::actuators::Actuators;
 use crate::battery::{BatteryMonitor, Reading};
@@ -18,6 +20,7 @@ use crate::light_gate::LightGate;
 
 const LOOP_PERIOD: Duration = Duration::from_millis(5);
 const BATTERY_PERIOD_MS: u64 = 5_000;
+const TARGETS_WINDOW_MS: u64 = 1_000;
 
 const HELP: &str = "\
 commands:
@@ -34,11 +37,13 @@ commands:
   F;1;mode;throttle;burst fire: mode 0 single, 1 burst, 2 auto; throttle 0-100 %
   F;0                     cease fire
   B                       battery level
-  unpair                  forget all paired phones";
+  unpair                  forget all paired phones
+  link                    show when the vision node was last heard and its targets per second";
 
 pub enum Input {
     Command(Command),
     RemoteLost,
+    Vision { message: Message, at: Instant },
 }
 
 pub struct Turret {
@@ -68,7 +73,10 @@ impl Turret {
         let mut state = State::default();
         let mut sent_state = None;
 
-        log::info!("turret ready, disarmed; type help");
+        let internal = unsafe {
+            esp_idf_svc::sys::heap_caps_get_free_size(esp_idf_svc::sys::MALLOC_CAP_INTERNAL)
+        };
+        log::info!("turret ready, disarmed, {internal} B internal RAM free; type help");
         loop {
             let now_ms = boot.elapsed().as_millis() as u64;
 
@@ -100,6 +108,10 @@ impl Turret {
                             report(event, &remote);
                         }
                         log::warn!("remote lost, disarmed");
+                    }
+                    Input::Vision { message, at } => {
+                        let heard_ms = at.saturating_duration_since(boot).as_millis() as u64;
+                        state.vision.record(&message, heard_ms);
                     }
                 }
             }
@@ -154,6 +166,38 @@ struct State {
     gimbal: Option<(u16, u16)>,
     held_pusher_us: Option<u16>,
     next_battery_ms: u64,
+    vision: VisionLink,
+}
+
+#[derive(Default)]
+struct VisionLink {
+    last_heard_ms: Option<u64>,
+    targets_at_ms: VecDeque<u64>,
+}
+
+impl VisionLink {
+    fn record(&mut self, message: &Message, heard_ms: u64) {
+        self.last_heard_ms = Some(heard_ms);
+        if let Message::Targets(_) = message {
+            self.targets_at_ms.push_back(heard_ms);
+            self.forget_before(heard_ms);
+        }
+    }
+
+    fn targets_per_second(&mut self, now_ms: u64) -> usize {
+        self.forget_before(now_ms);
+        self.targets_at_ms.len()
+    }
+
+    fn forget_before(&mut self, now_ms: u64) {
+        while self
+            .targets_at_ms
+            .front()
+            .is_some_and(|&at_ms| now_ms.saturating_sub(at_ms) >= TARGETS_WINDOW_MS)
+        {
+            self.targets_at_ms.pop_front();
+        }
+    }
 }
 
 impl State {
@@ -307,6 +351,16 @@ fn handle(
         Command::Unpair => {
             remote.forget_bonds();
             println!("forgetting paired phones");
+        }
+        Command::Link => {
+            let targets_per_second = state.vision.targets_per_second(now_ms);
+            match state.vision.last_heard_ms {
+                Some(heard_ms) => println!(
+                    "vision heard {} ms ago, {targets_per_second} targets/s",
+                    now_ms.saturating_sub(heard_ms)
+                ),
+                None => println!("vision never heard"),
+            }
         }
         Command::Help => println!("{HELP}"),
     }

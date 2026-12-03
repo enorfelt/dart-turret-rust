@@ -5,7 +5,9 @@
   ],
   "rust-analyzer.check.allTargets": false,
   "rust-analyzer.cargo.extraEnv": {
-    "TURRET_BLE_PASSKEY": "000000"
+    "TURRET_BLE_PASSKEY": "000000",
+    "DART_LINK_KEY": "000102030405060708090a0b0c0d0e0f",
+    "VISION_MAC": "02:00:00:00:00:01"
   },
   "files.watcherExclude": {
     "**/target/**": true,

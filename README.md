@@ -31,7 +31,7 @@ cargo test                                   # host crates, repo root
 cd firmware/turret && cargo build            # first build downloads ESP-IDF v5.5 into ~/.espressif
 ```
 
-The firmware build needs the 6-digit BLE pairing passkey in `TURRET_BLE_PASSKEY`. It is compiled in and never committed. Put it in your shell profile, e.g. `echo 'export TURRET_BLE_PASSKEY=123456' >> ~/.bashrc` with your own digits. Changing it requires `unpair` on the console and pairing the phone again.
+The firmware build needs the 6-digit BLE pairing passkey in `TURRET_BLE_PASSKEY`. It is compiled in and never committed. Put it in your shell profile, e.g. `echo 'export TURRET_BLE_PASSKEY=123456' >> ~/.bashrc` with your own digits. Changing it requires `unpair` on the console and pairing the phone again. It also needs `DART_LINK_KEY` (32 hex digits, the same on the vision node) and `VISION_MAC`, the MAC the vision node prints at startup, for the [inter-node link](docs/architecture.md#inter-node-link).
 
 ## Phone app
 
