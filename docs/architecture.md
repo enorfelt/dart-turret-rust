@@ -213,12 +213,12 @@ The contract between the vision node and the phone app (and the enrollment page)
 
 | Byte | Field |
 |---|---|
-| 0 | Stream version, currently 1; the app refuses versions it does not know |
+| 0 | Stream version, currently 2; the app refuses versions it does not know |
 | 1 | Flags: bit 0 recognition on (card mounted and someone enrolled), bit 1 enrollment running |
 | 2–3 | Frame sequence number, wrapping |
 | 4–5, 6–7 | Image width, height in pixels |
-| 8 | Face count `n`, at most 8 |
-| 9 … | `n` faces of 11 bytes: `track u8`, `class u8` (0 unknown, 1 protected, 2 target), `confidence u8` (similarity in %, 0 when unknown), `x, y, w, h u16` in image pixels |
+| 8 | Box count `n`, at most 8 |
+| 9 … | `n` boxes of 11 bytes: `track u8`, `kind u8` (0 unknown face, 1 protected face, 2 target face, 3 person), `confidence u8` (similarity in % for a face, 0 when unknown; detection score in % for a person), `x, y, w, h u16` in image pixels |
 | 9 + 11·n … | The JPEG image |
 
 ## Phone app (`app/`)

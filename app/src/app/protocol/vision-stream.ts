@@ -1,16 +1,16 @@
-export const STREAM_VERSION = 1;
+export const STREAM_VERSION = 2;
 const HEADER_LENGTH = 9;
-const FACE_LENGTH = 11;
+const BOX_LENGTH = 11;
 const FLAG_RECOGNITION = 1 << 0;
 const FLAG_ENROLLING = 1 << 1;
 
-export type FaceClass = 'unknown' | 'protected' | 'target';
+export type BoxKind = 'unknown' | 'protected' | 'target' | 'person';
 
-const CLASSES: readonly FaceClass[] = ['unknown', 'protected', 'target'];
+const KINDS: readonly BoxKind[] = ['unknown', 'protected', 'target', 'person'];
 
-export interface VisionFace {
+export interface VisionBox {
   track: number;
-  faceClass: FaceClass;
+  kind: BoxKind;
   confidence: number;
   x: number;
   y: number;
@@ -24,7 +24,7 @@ export interface VisionFrame {
   seq: number;
   width: number;
   height: number;
-  faces: VisionFace[];
+  boxes: VisionBox[];
   jpeg: ArrayBuffer;
 }
 
@@ -43,16 +43,16 @@ export function decodeVisionFrame(buffer: ArrayBuffer): VisionFrame {
   }
   const flags = view.getUint8(1);
   const count = view.getUint8(8);
-  const end = HEADER_LENGTH + count * FACE_LENGTH;
+  const end = HEADER_LENGTH + count * BOX_LENGTH;
   if (view.byteLength < end) throw new StreamError('Vision frame too short');
 
-  const faces: VisionFace[] = [];
-  for (let at = HEADER_LENGTH; at < end; at += FACE_LENGTH) {
-    const faceClass = CLASSES[view.getUint8(at + 1)];
-    if (!faceClass) throw new StreamError(`Unknown face class ${view.getUint8(at + 1)}`);
-    faces.push({
+  const boxes: VisionBox[] = [];
+  for (let at = HEADER_LENGTH; at < end; at += BOX_LENGTH) {
+    const kind = KINDS[view.getUint8(at + 1)];
+    if (!kind) throw new StreamError(`Unknown box kind ${view.getUint8(at + 1)}`);
+    boxes.push({
       track: view.getUint8(at),
-      faceClass,
+      kind,
       confidence: view.getUint8(at + 2),
       x: view.getUint16(at + 3, true),
       y: view.getUint16(at + 5, true),
@@ -67,7 +67,7 @@ export function decodeVisionFrame(buffer: ArrayBuffer): VisionFrame {
     seq: view.getUint16(2, true),
     width: view.getUint16(4, true),
     height: view.getUint16(6, true),
-    faces,
+    boxes,
     jpeg: buffer.slice(end),
   };
 }

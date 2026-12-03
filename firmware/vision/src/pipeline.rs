@@ -14,8 +14,8 @@ use vision_core::people::{People, PeopleError, Role, MAX_NAME};
 use vision_core::rect::Rect;
 use vision_core::schedule::next_to_recognize;
 use vision_core::stream::{
-    encode_header, frame_header_len, StreamFace, StreamHeader, FLAG_ENROLLING, FLAG_RECOGNITION,
-    MAX_STREAM_FACES,
+    encode_header, frame_header_len, BoxKind, StreamBox, StreamHeader, FLAG_ENROLLING, FLAG_RECOGNITION,
+    MAX_STREAM_BOXES,
 };
 use vision_core::track::Tracker;
 
@@ -360,14 +360,14 @@ impl Pipeline {
     }
 
     fn encode(&mut self, image: &Image, jpeg: &[u8]) -> Vec<u8> {
-        let faces: heapless::Vec<StreamFace, MAX_STREAM_FACES> = self
+        let boxes: heapless::Vec<StreamBox, MAX_STREAM_BOXES> = self
             .tracker
             .tracks()
             .iter()
             .filter(|track| track.detection.is_some())
-            .map(|track| StreamFace {
+            .map(|track| StreamBox {
                 track: track.id,
-                class: track.identity.class(),
+                kind: BoxKind::Face(track.identity.class()),
                 confidence: track.identity.confidence_percent(),
                 rect: track.rect,
             })
@@ -386,8 +386,8 @@ impl Pipeline {
             width: image.width(),
             height: image.height(),
         };
-        let mut message = vec![0; frame_header_len(faces.len()) + jpeg.len()];
-        let len = encode_header(&header, &faces, &mut message);
+        let mut message = vec![0; frame_header_len(boxes.len()) + jpeg.len()];
+        let len = encode_header(&header, &boxes, &mut message);
         message[len..].copy_from_slice(jpeg);
         message
     }

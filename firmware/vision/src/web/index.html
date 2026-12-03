@@ -190,7 +190,7 @@
       </section>
     </main>
     <script>
-      const COLORS = ['--unknown', '--protected', '--target'];
+      const COLORS = ['--unknown', '--protected', '--target', '--unknown'];
       const view = document.getElementById('view');
       const ctx = view.getContext('2d');
       const statusLine = document.getElementById('status');
@@ -202,7 +202,7 @@
 
       function decodeFrame(buffer) {
         const v = new DataView(buffer);
-        if (v.byteLength < 9 || v.getUint8(0) !== 1) return null;
+        if (v.byteLength < 9 || v.getUint8(0) !== 2) return null;
         const count = v.getUint8(8);
         const faces = [];
         let at = 9;
@@ -236,7 +236,7 @@
         for (const face of frame.faces) {
           ctx.strokeStyle = ctx.fillStyle = color(COLORS[face.cls] ?? '--unknown');
           ctx.strokeRect(face.x, face.y, face.w, face.h);
-          const label = face.cls === 0 ? `#${face.track}` : `#${face.track} ${face.confidence}%`;
+          const label = face.cls === 0 || face.cls === 3 ? `#${face.track}` : `#${face.track} ${face.confidence}%`;
           ctx.fillText(label, face.x + 2, Math.max(12, face.y - 4));
         }
       }

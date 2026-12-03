@@ -10,7 +10,7 @@ import {
 } from './vision';
 
 const FRAME = [
-  0x01, 0x01, 0x02, 0x01, 0x40, 0x01, 0xf0, 0x00, 0x01, 0x07, 0x02, 0x53, 0x64, 0x00, 0x32, 0x00,
+  0x02, 0x01, 0x02, 0x01, 0x40, 0x01, 0xf0, 0x00, 0x01, 0x07, 0x02, 0x53, 0x64, 0x00, 0x32, 0x00,
   0x3c, 0x00, 0x50, 0x00, 0xff, 0xd8,
 ];
 
@@ -49,8 +49,8 @@ describe('Vision', () => {
     link.send(FRAME);
 
     expect(vision.connection()).toBe('live');
-    expect(vision.frame()?.faces).toEqual([
-      { track: 7, faceClass: 'target', confidence: 83, x: 100, y: 50, width: 60, height: 80 },
+    expect(vision.frame()?.boxes).toEqual([
+      { track: 7, kind: 'target', confidence: 83, x: 100, y: 50, width: 60, height: 80 },
     ]);
     expect(vision.receivedAt()).not.toBeNull();
   });
@@ -87,10 +87,10 @@ describe('Vision', () => {
     const vision = create();
     vision.connect();
 
-    link.send([2, ...FRAME.slice(1)]);
+    link.send([3, ...FRAME.slice(1)]);
 
     expect(vision.connection()).toBe('idle');
-    expect(vision.error()).toContain('stream version 2');
+    expect(vision.error()).toContain('stream version 3');
   });
 
   it('remembers a valid address and reconnects to it', () => {

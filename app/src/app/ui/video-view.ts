@@ -8,21 +8,23 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
-import { FaceClass, VisionFace, VisionFrame } from '../protocol/vision-stream';
+import { BoxKind, VisionBox, VisionFrame } from '../protocol/vision-stream';
 import {
   OVERLAY_TUNING,
   TorsoMarker,
-  describeFaces,
+  chestPoint,
+  describeBoxes,
   labelTop,
   placeTorsoMarker,
 } from '../vision/overlay';
 import { Vision, isStale } from '../vision/vision';
 import { enterFullscreen } from './fullscreen';
 
-const CLASS_COLORS: Record<FaceClass, string> = {
+const KIND_COLORS: Record<BoxKind, string> = {
   unknown: '--hazard',
   protected: '--safe',
   target: '--fire',
+  person: '--hazard',
 };
 
 @Component({
@@ -158,7 +160,7 @@ export class VideoView {
   );
   protected readonly label = computed(() => {
     const frame = this.vision.frame();
-    return frame ? `Camera view, ${describeFaces(frame.faces)}` : 'Camera view';
+    return frame ? `Camera view, ${describeBoxes(frame.boxes)}` : 'Camera view';
   });
   protected readonly notice = computed(() => {
     switch (this.vision.connection()) {
@@ -222,14 +224,18 @@ export class VideoView {
     const color = (name: string) => style.getPropertyValue(name).trim();
     context.font = '12px sans-serif';
     context.textBaseline = 'top';
-    for (const face of frame.faces) {
-      const faceColor = color(CLASS_COLORS[face.faceClass]);
-      outlined(context, faceColor, () => {
+    for (const box of frame.boxes) {
+      const boxColor = color(KIND_COLORS[box.kind]);
+      outlined(context, boxColor, () => {
         context.beginPath();
-        context.rect(face.x, face.y, face.width, face.height);
+        context.rect(box.x, box.y, box.width, box.height);
       });
-      drawLabel(context, face, faceColor);
-      drawTorsoMarker(context, placeTorsoMarker(face, frame.width, frame.height), faceColor);
+      drawLabel(context, box, boxColor);
+      const marker =
+        box.kind === 'person'
+          ? { ...chestPoint(box, frame.width, frame.height), offscreen: false }
+          : placeTorsoMarker(box, frame.width, frame.height);
+      drawTorsoMarker(context, marker, boxColor);
     }
     drawCrosshair(context, frame.width / 2, frame.height / 2, color('--ink'));
   }
@@ -247,14 +253,16 @@ function outlined(context: CanvasRenderingContext2D, stroke: string, path: () =>
   context.stroke();
 }
 
-function drawLabel(context: CanvasRenderingContext2D, face: VisionFace, fill: string): void {
+function drawLabel(context: CanvasRenderingContext2D, box: VisionBox, fill: string): void {
   const text =
-    face.faceClass === 'unknown' ? `#${face.track}` : `#${face.track} ${face.confidence}%`;
-  const top = labelTop(face);
+    box.kind === 'unknown' || box.kind === 'person'
+      ? `#${box.track}`
+      : `#${box.track} ${box.confidence}%`;
+  const top = labelTop(box);
   context.fillStyle = OUTLINE;
-  context.fillRect(face.x, top, context.measureText(text).width + 6, OVERLAY_TUNING.labelHeight);
+  context.fillRect(box.x, top, context.measureText(text).width + 6, OVERLAY_TUNING.labelHeight);
   context.fillStyle = fill;
-  context.fillText(text, face.x + 3, top + 2);
+  context.fillText(text, box.x + 3, top + 2);
 }
 
 function drawTorsoMarker(

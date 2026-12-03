@@ -1,14 +1,31 @@
-import { VisionFace } from '../protocol/vision-stream';
-import { OVERLAY_TUNING, describeFaces, labelTop, placeTorsoMarker, torsoHint } from './overlay';
+import { VisionBox } from '../protocol/vision-stream';
+import {
+  OVERLAY_TUNING,
+  chestPoint,
+  describeBoxes,
+  labelTop,
+  placeTorsoMarker,
+  torsoHint,
+} from './overlay';
 
-const face = (faceClass: VisionFace['faceClass']): VisionFace => ({
+const face = (kind: VisionBox['kind']): VisionBox => ({
   track: 1,
-  faceClass,
+  kind,
   confidence: 0,
   x: 100,
   y: 40,
   width: 40,
   height: 60,
+});
+
+const person = (x: number, y: number, width: number, height: number): VisionBox => ({
+  track: 1,
+  kind: 'person',
+  confidence: 77,
+  x,
+  y,
+  width,
+  height,
 });
 
 describe('overlay', () => {
@@ -48,10 +65,28 @@ describe('overlay', () => {
   });
 
   it('describes faces for screen readers', () => {
-    expect(describeFaces([])).toBe('no faces');
-    expect(describeFaces([face('unknown')])).toBe('1 face: 1 unknown');
-    expect(describeFaces([face('unknown'), face('target'), face('unknown')])).toBe(
+    expect(describeBoxes([])).toBe('no faces');
+    expect(describeBoxes([face('unknown')])).toBe('1 face: 1 unknown');
+    expect(describeBoxes([face('unknown'), face('target'), face('unknown')])).toBe(
       '3 faces: 1 target, 2 unknown',
     );
+  });
+
+  it('puts the chest 0.3 of a full body below its top', () =>
+    expect(chestPoint(person(100, 20, 60, 200), 320, 240)).toEqual({ x: 130, y: 80 }));
+
+  it('uses the width for a body cut off at the bottom', () =>
+    expect(chestPoint(person(80, 30, 160, 210), 320, 240)).toEqual({ x: 160, y: 110 }));
+
+  it('never goes above 0.3 of a cut-off box', () =>
+    expect(chestPoint(person(100, 100, 80, 140), 320, 240)).toEqual({ x: 140, y: 142 }));
+
+  it('treats a box touching the top like a full body', () =>
+    expect(chestPoint(person(100, 0, 60, 200), 320, 240)).toEqual({ x: 130, y: 60 }));
+
+  it('describes people', () => {
+    expect(describeBoxes([person(0, 0, 1, 1)])).toBe('1 person');
+    expect(describeBoxes([person(0, 0, 1, 1), person(5, 5, 1, 1)])).toBe('2 people');
+    expect(describeBoxes([face('target'), person(0, 0, 1, 1)])).toBe('1 face: 1 target, 1 person');
   });
 });
