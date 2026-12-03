@@ -66,7 +66,13 @@ fn run() -> anyhow::Result<()> {
     log::info!("face recognition is off, detecting people");
 
     let wifi = wifi::start_access_point(peripherals.modem, WIFI_PASSWORD)?;
-    let link = link::start(TURRET_MAC, DART_LINK_KEY)?;
+    let link = match link::start(TURRET_MAC, DART_LINK_KEY) {
+        Ok(link) => Some(link),
+        Err(error) => {
+            log::error!("turret link failed, continuing without it: {error:#}");
+            None
+        }
+    };
     let (requests, received) = mpsc::channel();
     let shared = pipeline::start(
         Vision {

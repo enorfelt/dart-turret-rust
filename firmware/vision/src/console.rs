@@ -23,7 +23,7 @@ status   frame rate, stage timings, detections, turret link, memory
 boxes    current tracks as #id cx,cy wxh
 people   enrolled people";
 
-pub fn start(shared: Arc<Shared>, link: Link) -> anyhow::Result<()> {
+pub fn start(shared: Arc<Shared>, link: Option<Link>) -> anyhow::Result<()> {
     esp!(unsafe {
         uart_driver_install(
             CONSOLE_UART,
@@ -35,10 +35,12 @@ pub fn start(shared: Arc<Shared>, link: Link) -> anyhow::Result<()> {
         )
     })?;
     unsafe { uart_vfs_dev_use_driver(CONSOLE_UART as i32) };
-    task::spawn_with_psram_stack(c"console", 6 * 1024, move || read_commands(&shared, &link))
+    task::spawn_with_psram_stack(c"console", 6 * 1024, move || {
+        read_commands(&shared, link.as_ref())
+    })
 }
 
-fn read_commands(shared: &Shared, link: &Link) {
+fn read_commands(shared: &Shared, link: Option<&Link>) {
     let mut stdin = std::io::stdin();
     let mut lines = LineBuffer::default();
     let mut byte = [0u8; 1];
@@ -55,7 +57,7 @@ fn read_commands(shared: &Shared, link: &Link) {
     }
 }
 
-fn run(line: &str, shared: &Shared, link: &Link) {
+fn run(line: &str, shared: &Shared, link: Option<&Link>) {
     match line {
         "" => {}
         "help" => println!("{HELP}"),
@@ -88,9 +90,10 @@ fn run(line: &str, shared: &Shared, link: &Link) {
                 if shared.card { "mounted" } else { "missing" },
                 wifi::SSID
             );
-            match link.turret_heard_ms_ago() {
-                Some(ms) => println!("turret heard {ms} ms ago"),
-                None => println!("turret not heard"),
+            match link.map(Link::turret_heard_ms_ago) {
+                Some(Some(ms)) => println!("turret heard {ms} ms ago"),
+                Some(None) => println!("turret not heard"),
+                None => println!("turret link failed to start"),
             }
         }
         "boxes" => {

@@ -112,7 +112,7 @@ pub struct Vision {
     pub storage: Option<Storage>,
     pub people: People,
     pub config: VisionConfig,
-    pub link: Link,
+    pub link: Option<Link>,
 }
 
 const STACK_SIZE: usize = 24 * 1024;
@@ -313,6 +313,9 @@ impl Pipeline {
     }
 
     fn send_targets(&mut self, image: &Image) {
+        let Some(link) = &self.vision.link else {
+            return;
+        };
         let people = self
             .tracker
             .tracks()
@@ -338,7 +341,7 @@ impl Pipeline {
             height: image.height(),
             people,
         };
-        if let Err(error) = self.vision.link.send(&Message::Targets(targets)) {
+        if let Err(error) = link.send(&Message::Targets(targets)) {
             log::warn!("sending targets: {error:#}");
         }
     }
