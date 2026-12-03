@@ -5,7 +5,7 @@ import { Turret } from '../turret/turret';
 import { FakeVisionLink } from '../vision/fake-vision-link';
 import { Vision } from '../vision/vision';
 import { VISION_LINK } from '../vision/vision-link';
-import { VideoView } from './video-view';
+import { AutoAimControls } from './auto-aim-controls';
 
 const frameWith = (...tracks: number[]) => [
   ...[0x02, 0x01, 0x02, 0x00, 0x40, 0x01, 0xf0, 0x00, tracks.length],
@@ -21,13 +21,13 @@ const autoAimOn = (selected = 0xff) => [
   0,
 ];
 
-describe('VideoView', () => {
+describe('AutoAimControls', () => {
   let turretLink: FakeTurretLink;
   let visionLink: FakeVisionLink;
 
   async function render() {
     TestBed.configureTestingModule({
-      imports: [VideoView],
+      imports: [AutoAimControls],
       providers: [
         { provide: TURRET_LINK, useValue: turretLink },
         { provide: VISION_LINK, useValue: visionLink },
@@ -35,7 +35,7 @@ describe('VideoView', () => {
     });
     await TestBed.inject(Turret).connect();
     TestBed.inject(Vision).connect();
-    const fixture = TestBed.createComponent(VideoView);
+    const fixture = TestBed.createComponent(AutoAimControls);
     await fixture.whenStable();
     return fixture;
   }
@@ -87,5 +87,22 @@ describe('VideoView', () => {
     visionLink.send(frameWith(4));
     await fixture.whenStable();
     expect(followButtons(host)).toEqual([]);
+  });
+
+  it('turns auto-aim on from its button, choosing the only person in view', async () => {
+    const fixture = await render();
+    const host: HTMLElement = fixture.nativeElement;
+    turretLink.notifyState([...IDLE_STATE.slice(0, 1), 0b01110, ...IDLE_STATE.slice(2)]);
+    visionLink.send(frameWith(4));
+    await fixture.whenStable();
+
+    const toggle = [...host.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'Auto-aim',
+    );
+    expect(toggle?.disabled).toBe(false);
+    toggle?.click();
+    await fixture.whenStable();
+
+    expect(turretLink.written).toEqual([[0x07, 1, 4]]);
   });
 });

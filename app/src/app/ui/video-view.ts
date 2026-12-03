@@ -43,30 +43,6 @@ const KIND_COLORS: Record<BoxKind, string> = {
           [attr.aria-label]="label()"
           (click)="tap($event)"
         ></canvas>
-        <button
-          type="button"
-          class="auto-aim"
-          [attr.aria-pressed]="autoAim.on()"
-          [disabled]="!autoAim.available() && !autoAim.on()"
-          (click)="autoAim.toggle()"
-        >
-          Auto-aim
-        </button>
-        @if (autoAim.choices().length > 0) {
-          <ul class="follow" aria-label="People in view">
-            @for (id of autoAim.choices(); track id) {
-              <li>
-                <button
-                  type="button"
-                  [attr.aria-pressed]="id === autoAim.selected()"
-                  (click)="autoAim.select(id)"
-                >
-                  Follow #{{ id }}
-                </button>
-              </li>
-            }
-          </ul>
-        }
         @if (notice(); as notice) {
           <p class="notice" aria-live="polite">{{ notice }}</p>
         }
@@ -112,44 +88,6 @@ const KIND_COLORS: Record<BoxKind, string> = {
       object-fit: contain;
     }
 
-    .auto-aim {
-      position: absolute;
-      top: 8px;
-      right: 8px;
-      background: rgb(0 0 0 / 70%);
-    }
-
-    .auto-aim[aria-pressed='true'] {
-      border-color: var(--fire);
-      color: var(--fire);
-    }
-
-    .auto-aim:disabled {
-      opacity: 0.5;
-    }
-
-    .follow {
-      position: absolute;
-      top: 8px;
-      left: 8px;
-      display: flex;
-      flex-wrap: wrap;
-      gap: 4px;
-      max-width: calc(100% - 128px);
-      margin: 0;
-      padding: 0;
-      list-style: none;
-    }
-
-    .follow button {
-      background: rgb(0 0 0 / 70%);
-    }
-
-    .follow button[aria-pressed='true'] {
-      border-color: var(--fire);
-      color: var(--fire);
-    }
-
     .stale canvas {
       filter: grayscale(1);
       opacity: 0.5;
@@ -157,7 +95,7 @@ const KIND_COLORS: Record<BoxKind, string> = {
 
     .notice {
       position: absolute;
-      bottom: 12px;
+      top: calc(50% + 40px);
       left: 50%;
       width: max-content;
       max-width: min(calc(100% - 16px), 36ch);
@@ -242,7 +180,7 @@ export class VideoView {
       case 'lost':
         return this.vision.error() ?? 'Camera lost, retrying…';
       default:
-        return this.stale() ? 'Stale' : this.autoAim.notice();
+        return this.stale() ? 'Stale' : null;
     }
   });
 

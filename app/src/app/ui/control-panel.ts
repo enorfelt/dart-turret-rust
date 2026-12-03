@@ -3,6 +3,7 @@ import { Turret } from '../turret/turret';
 import { Vision } from '../vision/vision';
 import { AimPad } from './aim-pad';
 import { ArmSwitch } from './arm-switch';
+import { AutoAimControls } from './auto-aim-controls';
 import { FirePanel } from './fire-panel';
 import { exitFullscreen } from './fullscreen';
 import { Telemetry } from './telemetry';
@@ -12,7 +13,7 @@ import { VideoView } from './video-view';
 
 @Component({
   selector: 'app-control-panel',
-  imports: [AimPad, ArmSwitch, FirePanel, PusherCalibration, Telemetry, VideoView],
+  imports: [AimPad, ArmSwitch, AutoAimControls, FirePanel, PusherCalibration, Telemetry, VideoView],
   host: { '[class.camera]': 'vision.active()' },
   template: `
     <header>
@@ -50,6 +51,9 @@ import { VideoView } from './video-view';
     </header>
 
     <app-video-view class="video" />
+    @if (vision.active()) {
+      <app-auto-aim-controls class="tools" />
+    }
     <app-arm-switch class="arm" [compact]="vision.active()" />
     <app-aim-pad class="aim" />
     <app-fire-panel class="fire" [compact]="vision.active()" />
@@ -167,7 +171,7 @@ import { VideoView } from './video-view';
       position: relative;
       grid-template-areas:
         'header header arm'
-        'aim . fire';
+        'aim tools fire';
       grid-template-columns: auto minmax(0, 1fr) auto;
       grid-template-rows: auto minmax(0, 1fr);
       gap: 8px;
@@ -181,7 +185,7 @@ import { VideoView } from './video-view';
       margin: -8px;
     }
 
-    :host(.camera) :is(header, .arm, .aim, .fire) {
+    :host(.camera) :is(header, .arm, .aim, .fire, .tools) {
       z-index: 1;
     }
 
@@ -237,6 +241,12 @@ import { VideoView } from './video-view';
       align-self: end;
       justify-self: start;
       width: min(38vw, 42dvh, 220px);
+    }
+
+    :host(.camera) .tools {
+      grid-area: tools;
+      align-self: end;
+      min-width: 0;
     }
 
     :host(.camera) .fire {
