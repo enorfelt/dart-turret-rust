@@ -8,3 +8,4 @@ license.workspace = true
 [dependencies]
 postcard = { version = "1", default-features = false }
 serde = { version = "1", default-features = false, features = ["derive"] }
+heapless = { version = "0.8", default-features = false, features = ["serde"] }

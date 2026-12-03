@@ -87,9 +87,14 @@ Network:
 - JSON API used by the page: `GET /api/people`, `POST /api/people?name=…&role=target|protected`, `POST /api/people/{id}/samples`, `DELETE /api/people/{id}`, `GET /api/people/{id}/photo`, `GET /api/enrollment` (idle, running, done with the id, or failed with a reason). Enrollment runs on the vision thread; the page polls its status.
 - The vision console is on UART0, the board's CH343 USB port, with the log mirrored to the native USB port. It has `help`, `status` and `people`. A startup failure is logged and the node stops instead of rebooting in a loop.
 
-### Inter-node link (*open*)
+### Inter-node link
 
-Default: ESP-NOW with `turret-proto` messages encoded by postcard. That needs no cable through the gimbal and has low latency without a router. If the camera ends up wired next to the controller, a UART link carries the same messages instead.
+ESP-NOW with `turret-proto` messages encoded by postcard. That needs no cable through the gimbal and has low latency without a router.
+
+- Unicast on Wi-Fi channel 1, the same channel as the vision softAP. Each node registers the other as an encrypted peer by MAC, using `DART_LINK_KEY` (32 hex digits, the same on both nodes) as the local master key. The turret takes the vision node's MAC from `VISION_MAC` and the vision node takes the turret's from `TURRET_MAC` (`aa:bb:cc:dd:ee:ff`). All three are build-time variables parsed by `turret_proto::parse_key` and `parse_mac`, so a bad value fails the build.
+- A message is at most `MAX_MESSAGE_SIZE` (250) bytes, one ESP-NOW frame.
+- Messages: `Heartbeat { node, uptime_ms }`, and `Targets { seq, age_ms, width, height, people }` from the vision node: the tracked people in one frame of `width` x `height` pixels, at most `MAX_PEOPLE` (8), each with `track`, `score`, and a box `x`, `y`, `w`, `h`. `age_ms` is the time since the frame was captured.
+- Nothing received over the link can arm, fire or move the gimbal directly; the turret only uses `Targets` for auto-aim.
 
 ### Video stream to the phone
 
