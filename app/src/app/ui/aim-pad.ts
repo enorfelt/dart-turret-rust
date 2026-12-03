@@ -27,6 +27,7 @@ export class AimPad {
   }
 
   protected start(): void {
+    if (this.turret.state()?.autoAim) this.turret.setAutoAim(false, null);
     this.aim.begin(this.turret.state()?.gimbal ?? null, performance.now());
     this.frame = requestAnimationFrame(this.tick);
   }

@@ -86,6 +86,9 @@ export class Turret {
       } else if (this.connected() && this.heldPusherUs() !== null) {
         this.queue.push({ op: 'pusher', pulseUs: null });
       }
+      if (this.connected() && this.state()?.autoAim) {
+        this.queue.push({ op: 'auto-aim', on: false, track: null });
+      }
     };
     document.addEventListener('visibilitychange', makeSafeWhenHidden);
     inject(DestroyRef).onDestroy(() =>
@@ -148,6 +151,10 @@ export class Turret {
 
   releasePusher(): void {
     this.send({ op: 'pusher', pulseUs: null });
+  }
+
+  setAutoAim(on: boolean, track: number | null): void {
+    this.send({ op: 'auto-aim', on, track });
   }
 
   private send(command: Command): void {

@@ -65,3 +65,40 @@ function describeFaces(faces: readonly VisionBox[]): string {
     .map((kind) => `${counts.get(kind)} ${kind}`);
   return `${faces.length} ${faces.length === 1 ? 'face' : 'faces'}: ${parts.join(', ')}`;
 }
+
+export interface ClientRect {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+export function toImagePoint(
+  clientX: number,
+  clientY: number,
+  rect: ClientRect,
+  imageWidth: number,
+  imageHeight: number,
+): Point | null {
+  const scale = Math.min(rect.width / imageWidth, rect.height / imageHeight);
+  if (!(scale > 0)) return null;
+  const x = (clientX - rect.left - (rect.width - imageWidth * scale) / 2) / scale;
+  const y = (clientY - rect.top - (rect.height - imageHeight * scale) / 2) / scale;
+  return x < 0 || y < 0 || x > imageWidth || y > imageHeight ? null : { x, y };
+}
+
+export function boxAt(boxes: readonly VisionBox[], point: Point): VisionBox | null {
+  let best: VisionBox | null = null;
+  for (const box of boxes) {
+    const inside =
+      box.kind === 'person' &&
+      point.x >= box.x &&
+      point.x <= box.x + box.width &&
+      point.y >= box.y &&
+      point.y <= box.y + box.height;
+    if (inside && (best === null || box.width * box.height < best.width * best.height)) {
+      best = box;
+    }
+  }
+  return best;
+}

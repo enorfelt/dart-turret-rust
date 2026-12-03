@@ -271,14 +271,16 @@ Angular 22 PWA over Web Bluetooth, for Chromium on Android and desktop. It is se
 | `link/` | `TurretLink` interface and the Web Bluetooth implementation. `CommandQueue` keeps one write in flight: a newer Aim, Auto-aim or Pusher command replaces a queued one, Disarm drops everything queued, and Cease fire jumps ahead of queued Fire |
 | `turret/turret.ts` | Connection, state, event log and shots as signals; the only place commands are sent from |
 | `aim/aim-controller.ts` | Rate-control joystick maths: deadzone, expo, integration, clamp to each axis's range, at most one Aim per 50 ms. While the stick is held, each Aim targets 150 ms ahead at the stick's rate (SC15 speed is about one position unit per second), so a late packet does not stop the servo; release sends the aim itself. Tunables are in `AIM_TUNING`; its pan and tilt ranges mirror the gimbal limits in `TurretConfig`, so keep them in step |
+| `aim/auto-aim.ts` | The `AutoAim` service: available only with the turret connected, its vision link up and the video live. Toggles auto-aim (selecting the only visible person, otherwise on with no selection), selects a tapped person, shows `Tap a person` and `Target lost` notices, and polls every 250 ms to send auto-aim off once when the video is lost or stale |
 | `protocol/vision-stream.ts` | The [vision stream](#vision-stream-protocol) codec, the TypeScript twin of `vision_core::stream` |
-| `vision/` | `VisionLink` (WebSocket with Local Network Access) and the `Vision` service: connection, latest frame, retry, camera address kept in localStorage. `overlay.ts` holds the torso hint geometry and `OVERLAY_TUNING` |
-| `ui/` | Connect screen, control panel, joystick, hold-to-arm switch, fire panel (Signal Forms), telemetry, pusher calibration (shown while disarmed and idle, without the camera), video view (camera canvas with crosshair, face boxes and torso hints; greyed out when a frame is over 500 ms old). With the camera on, the page goes full screen in landscape and the video fills it, with the status line, arm switch, joystick and a compact fire panel overlaid and the log hidden |
+| `vision/` | `VisionLink` (WebSocket with Local Network Access) and the `Vision` service: connection, latest frame, retry, camera address kept in localStorage. `overlay.ts` holds the torso hint geometry, `OVERLAY_TUNING`, and the tap-to-person helpers `toImagePoint` and `boxAt` |
+| `ui/` | Connect screen, control panel, joystick, hold-to-arm switch, fire panel (Signal Forms), telemetry, pusher calibration (shown while disarmed and idle, without the camera), video view (camera canvas with crosshair, face boxes and torso hints, an Auto-aim toggle top right, and tap on a person box to select it, drawn in the fire colour with a thicker outline; greyed out when a frame is over 500 ms old). With the camera on, the page goes full screen in landscape and the video fills it, with the status line, arm switch, joystick and a compact fire panel overlaid and the log hidden |
 
 The app adds these safety behaviours on top of the firmware's rules, without replacing them:
 - Arming needs a 1 s hold.
 - Disarm is one tap and always visible while armed.
 - The page disarms the turret when it is hidden, and releases a held pusher.
+- Auto-aim turns off when the page is hidden, the video goes stale or the joystick is used.
 - Auto fire only runs while the button is held.
 - Fire is only enabled when the turret reports armed and ready.
 - The app refuses a turret with an unknown protocol version.
@@ -313,4 +315,5 @@ Develop with `npm start` in `app/` and open `http://localhost:4200` in Windows C
 3. TFmini Plus driver, the impact table indexed by range and dart speed, and range and reticle offset in State (protocol version 3).
 4. a. Vision node: camera on the tilt stage, esp-dl face detection and recognition, enrollment from a web page on its softAP, people on the SD card. *(done, tested on the board with the GC0308)*
    b. Video stream to the phone app with the fixed crosshair, face boxes and torso hints (see [Video stream to the phone](#video-stream-to-the-phone)). *(done, tested on an Android phone)* After step 3: the floating impact reticle, and calibrating the impact table by shooting groups through the camera.
-5. ESP-NOW link, autonomous mode and the safety gates above.
+   c. Body tracking and auto-aim: person detection and tracking on the vision node, ESP-NOW link to the turret, assisted manual mode with tap to select in the app (BLE protocol version 4, stream version 2). *(done, tested in code; hardware checks pending)*
+5. Autonomous engagement and its safety gates above.

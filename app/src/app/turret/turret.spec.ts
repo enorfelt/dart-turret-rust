@@ -221,6 +221,30 @@ describe('Turret', () => {
     expect(link.written).toEqual([[0x02]]);
   });
 
+  it('disarms and then turns auto-aim off when the page is hidden', async () => {
+    await connected();
+    link.notifyState([4, 0b11111, 0, 0xf0, 0x3c, 71, 0x00, 0x02, 0x2c, 0x01, 0, 0, 4, 0]);
+    const document = TestBed.inject(DOCUMENT);
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+
+    document.dispatchEvent(new Event('visibilitychange'));
+    await settle();
+
+    expect(link.written).toEqual([[0x02], [0x07, 0, 0xff]]);
+  });
+
+  it('turns auto-aim off when hidden while disarmed', async () => {
+    await connected();
+    link.notifyState([4, 0b11110, 0, 0xf0, 0x3c, 71, 0x00, 0x02, 0x2c, 0x01, 0, 0, 4, 0]);
+    const document = TestBed.inject(DOCUMENT);
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+
+    document.dispatchEvent(new Event('visibilitychange'));
+    await settle();
+
+    expect(link.written).toEqual([[0x07, 0, 0xff]]);
+  });
+
   it('does not send disarm on hide when already safe', async () => {
     await connected();
     link.notifyState(IDLE_STATE);

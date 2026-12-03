@@ -1,10 +1,12 @@
 import { VisionBox } from '../protocol/vision-stream';
 import {
   OVERLAY_TUNING,
+  boxAt,
   chestPoint,
   describeBoxes,
   labelTop,
   placeTorsoMarker,
+  toImagePoint,
   torsoHint,
 } from './overlay';
 
@@ -88,5 +90,42 @@ describe('overlay', () => {
     expect(describeBoxes([person(0, 0, 1, 1)])).toBe('1 person');
     expect(describeBoxes([person(0, 0, 1, 1), person(5, 5, 1, 1)])).toBe('2 people');
     expect(describeBoxes([face('target'), person(0, 0, 1, 1)])).toBe('1 face: 1 target, 1 person');
+  });
+});
+
+describe('toImagePoint', () => {
+  const rect = { left: 0, top: 0, width: 640, height: 240 };
+
+  it('maps a click through the letterboxed image', () => {
+    expect(toImagePoint(320, 120, rect, 320, 240)).toEqual({ x: 160, y: 120 });
+    expect(toImagePoint(160, 0, rect, 320, 240)).toEqual({ x: 0, y: 0 });
+  });
+
+  it('returns null in the letterbox', () => {
+    expect(toImagePoint(50, 120, rect, 320, 240)).toBeNull();
+    expect(toImagePoint(600, 120, rect, 320, 240)).toBeNull();
+  });
+
+  it('accounts for the element offset and vertical letterboxing', () => {
+    const tall = { left: 10, top: 20, width: 320, height: 480 };
+
+    expect(toImagePoint(170, 260, tall, 320, 240)).toEqual({ x: 160, y: 120 });
+    expect(toImagePoint(170, 30, tall, 320, 240)).toBeNull();
+  });
+});
+
+describe('boxAt', () => {
+  it('picks the smaller of two nested person boxes', () => {
+    const outer = { ...person(0, 0, 200, 200), track: 1 };
+    const inner = { ...person(50, 50, 40, 40), track: 2 };
+
+    expect(boxAt([outer, inner], { x: 60, y: 60 })?.track).toBe(2);
+    expect(boxAt([inner, outer], { x: 60, y: 60 })?.track).toBe(2);
+    expect(boxAt([outer, inner], { x: 150, y: 150 })?.track).toBe(1);
+  });
+
+  it('ignores face boxes and empty space', () => {
+    expect(boxAt([face('target')], { x: 110, y: 50 })).toBeNull();
+    expect(boxAt([person(0, 0, 10, 10)], { x: 50, y: 50 })).toBeNull();
   });
 });

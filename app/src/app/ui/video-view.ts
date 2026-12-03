@@ -8,14 +8,17 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
+import { AutoAim } from '../aim/auto-aim';
 import { BoxKind, VisionBox, VisionFrame } from '../protocol/vision-stream';
 import {
   OVERLAY_TUNING,
   TorsoMarker,
   chestPoint,
+  boxAt,
   describeBoxes,
   labelTop,
   placeTorsoMarker,
+  toImagePoint,
 } from '../vision/overlay';
 import { Vision, isStale } from '../vision/vision';
 import { enterFullscreen } from './fullscreen';
@@ -32,7 +35,23 @@ const KIND_COLORS: Record<BoxKind, string> = {
   template: `
     @if (vision.active()) {
       <div class="frame" [class.stale]="stale()">
-        <canvas #canvas width="320" height="240" role="img" [attr.aria-label]="label()"></canvas>
+        <canvas
+          #canvas
+          width="320"
+          height="240"
+          role="img"
+          [attr.aria-label]="label()"
+          (click)="tap($event)"
+        ></canvas>
+        <button
+          type="button"
+          class="auto-aim"
+          [attr.aria-pressed]="autoAim.on()"
+          [disabled]="!autoAim.available() && !autoAim.on()"
+          (click)="autoAim.toggle()"
+        >
+          Auto-aim
+        </button>
         @if (notice(); as notice) {
           <p class="notice" aria-live="polite">{{ notice }}</p>
         }
@@ -76,6 +95,22 @@ const KIND_COLORS: Record<BoxKind, string> = {
       width: 100%;
       height: 100%;
       object-fit: contain;
+    }
+
+    .auto-aim {
+      position: absolute;
+      top: 8px;
+      right: 8px;
+      background: rgb(0 0 0 / 70%);
+    }
+
+    .auto-aim[aria-pressed='true'] {
+      border-color: var(--fire);
+      color: var(--fire);
+    }
+
+    .auto-aim:disabled {
+      opacity: 0.5;
     }
 
     .stale canvas {
@@ -148,6 +183,7 @@ const KIND_COLORS: Record<BoxKind, string> = {
 })
 export class VideoView {
   protected readonly vision = inject(Vision);
+  protected readonly autoAim = inject(AutoAim);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly canvas = viewChild<ElementRef<HTMLCanvasElement>>('canvas');
   private readonly now = signal(performance.now());
@@ -169,7 +205,7 @@ export class VideoView {
       case 'lost':
         return this.vision.error() ?? 'Camera lost, retrying…';
       default:
-        return this.stale() ? 'Stale' : null;
+        return this.stale() ? 'Stale' : this.autoAim.notice();
     }
   });
 
@@ -185,6 +221,21 @@ export class VideoView {
   protected showCamera(): void {
     void enterFullscreen();
     this.vision.connect();
+  }
+
+  protected tap(event: MouseEvent): void {
+    const frame = this.vision.frame();
+    const canvas = this.canvas()?.nativeElement;
+    if (!frame || !canvas) return;
+    const point = toImagePoint(
+      event.clientX,
+      event.clientY,
+      canvas.getBoundingClientRect(),
+      frame.width,
+      frame.height,
+    );
+    const box = point && boxAt(frame.boxes, point);
+    if (box) this.autoAim.select(box.track);
   }
 
   protected setAddress(event: Event): void {
@@ -224,12 +275,19 @@ export class VideoView {
     const color = (name: string) => style.getPropertyValue(name).trim();
     context.font = '12px sans-serif';
     context.textBaseline = 'top';
+    const selected = this.autoAim.selected();
     for (const box of frame.boxes) {
-      const boxColor = color(KIND_COLORS[box.kind]);
-      outlined(context, boxColor, () => {
-        context.beginPath();
-        context.rect(box.x, box.y, box.width, box.height);
-      });
+      const isSelected = box.kind === 'person' && box.track === selected;
+      const boxColor = color(isSelected ? '--fire' : KIND_COLORS[box.kind]);
+      outlined(
+        context,
+        boxColor,
+        () => {
+          context.beginPath();
+          context.rect(box.x, box.y, box.width, box.height);
+        },
+        isSelected ? 4 : 2,
+      );
       drawLabel(context, box, boxColor);
       const marker =
         box.kind === 'person'
@@ -243,12 +301,17 @@ export class VideoView {
 
 const OUTLINE = 'rgb(0 0 0 / 65%)';
 
-function outlined(context: CanvasRenderingContext2D, stroke: string, path: () => void): void {
+function outlined(
+  context: CanvasRenderingContext2D,
+  stroke: string,
+  path: () => void,
+  width = 2,
+): void {
   path();
-  context.lineWidth = 4;
+  context.lineWidth = width + 2;
   context.strokeStyle = OUTLINE;
   context.stroke();
-  context.lineWidth = 2;
+  context.lineWidth = width;
   context.strokeStyle = stroke;
   context.stroke();
 }
