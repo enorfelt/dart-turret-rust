@@ -56,7 +56,7 @@ pub struct Stats {
     pub capture_ms: u32,
     pub encode_ms: u32,
     pub detect_ms: u32,
-    pub embed_ms: u32,
+    pub recognize_send_ms: u32,
     pub detections: usize,
     pub tracks: usize,
     pub luma: u8,
@@ -511,7 +511,7 @@ impl Pipeline {
         };
         stats.capture_ms = ms(captured);
         stats.detect_ms = ms(detected - captured);
-        stats.embed_ms = ms(embedded - detected);
+        stats.recognize_send_ms = ms(embedded - detected);
         stats.encode_ms = ms(encoded - embedded);
         stats.detections = detections;
         stats.tracks = self.tracker.tracks().len();

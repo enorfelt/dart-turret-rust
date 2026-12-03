@@ -62,11 +62,11 @@ fn run(line: &str, shared: &Shared, link: &Link) {
         "status" => {
             let stats = *shared.stats.lock().unwrap();
             println!(
-                "{:.1} fps, capture {} ms, detect {} ms, embed {} ms, encode {} ms, {} detected, {} tracks, {} viewers",
+                "{:.1} fps, capture {} ms, detect {} ms, recognize/send {} ms, encode {} ms, {} detected, {} tracks, {} viewers",
                 stats.fps,
                 stats.capture_ms,
                 stats.detect_ms,
-                stats.embed_ms,
+                stats.recognize_send_ms,
                 stats.encode_ms,
                 stats.detections,
                 stats.tracks,

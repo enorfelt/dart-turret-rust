@@ -96,9 +96,11 @@ esp_err_t face_embed(face_embedder_t *embedder,
     return ESP_OK;
 }
 
-person_detector_t *person_detector_new(void)
+person_detector_t *person_detector_new(float score_threshold)
 {
-    return new person_detector();
+    auto *detector = new person_detector();
+    detector->model.set_score_thr(score_threshold);
+    return detector;
 }
 
 size_t person_detect(person_detector_t *detector, const face_image_t *image, person_box_t *out, size_t max)

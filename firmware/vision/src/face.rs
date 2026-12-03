@@ -142,8 +142,8 @@ pub struct PersonDetector(NonNull<person_detector_t>);
 unsafe impl Send for PersonDetector {}
 
 impl PersonDetector {
-    pub fn new() -> Result<Self, EspError> {
-        NonNull::new(unsafe { person_detector_new() })
+    pub fn new(min_score: f32) -> Result<Self, EspError> {
+        NonNull::new(unsafe { person_detector_new(min_score) })
             .map(Self)
             .ok_or_else(EspError::from_infallible::<ESP_ERR_NO_MEM>)
     }

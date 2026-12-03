@@ -47,7 +47,7 @@ esp_err_t face_embed(face_embedder_t *embedder,
                      float *out,
                      size_t len);
 
-person_detector_t *person_detector_new(void);
+person_detector_t *person_detector_new(float score_threshold);
 size_t person_detect(person_detector_t *detector, const face_image_t *image, person_box_t *out, size_t max);
 
 #ifdef __cplusplus

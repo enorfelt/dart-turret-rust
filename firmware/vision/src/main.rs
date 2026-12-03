@@ -55,7 +55,7 @@ fn run() -> anyhow::Result<()> {
     let board = Board::new(peripherals.pins);
 
     let camera = Camera::new(board.camera)?;
-    let person_detector = PersonDetector::new()?;
+    let person_detector = PersonDetector::new(config.min_person_score)?;
     let storage = match Storage::mount(peripherals.sdmmc1, board.sd) {
         Ok(storage) => Some(storage),
         Err(error) => {
