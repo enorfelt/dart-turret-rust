@@ -1,5 +1,6 @@
 use core::ops::RangeInclusive;
 
+use crate::remote::NO_TRACK;
 use crate::scs::{BROADCAST_ID, ID, LOCK};
 
 pub const PUSHER_TEST_US: RangeInclusive<u16> = 500..=2500;
@@ -72,6 +73,10 @@ pub enum Command {
     Pusher(Option<u16>),
     Unpair,
     Link,
+    AutoAim {
+        on: bool,
+        track: Option<u8>,
+    },
     Help,
 }
 
@@ -163,12 +168,36 @@ fn parse_console(line: &str) -> Result<Command, ParseError> {
             address: register_address(&mut words)?,
             value: field(&mut words, "value")?,
         }
+    } else if verb.eq_ignore_ascii_case("auto") {
+        parse_auto_aim(&mut words)?
     } else if verb.eq_ignore_ascii_case("pusher") {
         parse_pusher(&mut words)?
     } else {
         return Err(ParseError::Unknown);
     };
     Ok(command)
+}
+
+fn parse_auto_aim<'a>(words: &mut impl Iterator<Item = &'a str>) -> Result<Command, ParseError> {
+    let word = words.next().ok_or(ParseError::Missing("on or off"))?;
+    let on = if word.eq_ignore_ascii_case("on") {
+        true
+    } else if word.eq_ignore_ascii_case("off") {
+        false
+    } else {
+        return Err(ParseError::Invalid("on or off"));
+    };
+    let track = words
+        .next()
+        .map(|word| match word.parse::<u8>() {
+            Ok(track) if track != NO_TRACK => Ok(track),
+            _ => Err(ParseError::Invalid("track")),
+        })
+        .transpose()?;
+    if track.is_some() && !on {
+        return Err(ParseError::Invalid("track"));
+    }
+    Ok(Command::AutoAim { on, track })
 }
 
 fn parse_pusher<'a>(words: &mut impl Iterator<Item = &'a str>) -> Result<Command, ParseError> {
@@ -327,6 +356,36 @@ mod tests {
     fn parses_link() {
         assert_eq!(parse("link"), Ok(Command::Link));
         assert_eq!(parse("LINK"), Ok(Command::Link));
+    }
+
+    #[test]
+    fn parses_auto_aim() {
+        assert_eq!(
+            parse("auto on 4"),
+            Ok(Command::AutoAim {
+                on: true,
+                track: Some(4)
+            })
+        );
+        assert_eq!(
+            parse("auto on"),
+            Ok(Command::AutoAim {
+                on: true,
+                track: None
+            })
+        );
+        assert_eq!(
+            parse("AUTO off"),
+            Ok(Command::AutoAim {
+                on: false,
+                track: None
+            })
+        );
+        assert_eq!(parse("auto"), Err(ParseError::Missing("on or off")));
+        assert_eq!(parse("auto maybe"), Err(ParseError::Invalid("on or off")));
+        assert_eq!(parse("auto on x"), Err(ParseError::Invalid("track")));
+        assert_eq!(parse("auto on 255"), Err(ParseError::Invalid("track")));
+        assert_eq!(parse("auto off 4"), Err(ParseError::Invalid("track")));
     }
 
     #[test]

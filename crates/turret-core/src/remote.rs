@@ -3,11 +3,12 @@ use heapless::Vec;
 use crate::command::{Command, FireMode, FireRequest, PUSHER_TEST_US};
 use crate::fire::{Event, Phase, Rejection};
 
-pub const PROTOCOL_VERSION: u8 = 3;
-pub const STATE_LEN: usize = 12;
+pub const PROTOCOL_VERSION: u8 = 4;
+pub const STATE_LEN: usize = 14;
 pub const MAX_EVENT_LEN: usize = 4;
 pub const UNKNOWN_POSITION: u16 = 0xFFFF;
 pub const NO_SPEED: u16 = 0xFFFF;
+pub const NO_TRACK: u8 = 0xFF;
 
 const DEFAULT_ATT_PAYLOAD: usize = 20;
 const _: () = assert!(STATE_LEN <= DEFAULT_ATT_PAYLOAD && MAX_EVENT_LEN <= DEFAULT_ATT_PAYLOAD);
@@ -18,12 +19,14 @@ const OP_AIM: u8 = 0x03;
 const OP_FIRE: u8 = 0x04;
 const OP_CEASE_FIRE: u8 = 0x05;
 const OP_PUSHER: u8 = 0x06;
+const OP_AUTO_AIM: u8 = 0x07;
 
 const EVENT_SHOT: u8 = 0x01;
 const EVENT_FINISHED: u8 = 0x02;
 const EVENT_ABORTED: u8 = 0x03;
 const EVENT_FIRE_REJECTED: u8 = 0x04;
 const EVENT_MOVE_FAILED: u8 = 0x05;
+const EVENT_TARGET_LOST: u8 = 0x06;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommandError {
@@ -49,6 +52,7 @@ pub fn decode_command(bytes: &[u8]) -> Result<Command, CommandError> {
         OP_FIRE => decode_fire(args),
         OP_CEASE_FIRE => without_args(args, Command::CeaseFire),
         OP_PUSHER => decode_pusher(args),
+        OP_AUTO_AIM => decode_auto_aim(args),
         _ => Err(CommandError::UnknownOp),
     }
 }
@@ -99,6 +103,21 @@ fn decode_pusher(args: &[u8]) -> Result<Command, CommandError> {
     }
 }
 
+fn decode_auto_aim(args: &[u8]) -> Result<Command, CommandError> {
+    let &[on, track] = args else {
+        return Err(CommandError::Malformed);
+    };
+    let track = (track != NO_TRACK).then_some(track);
+    match (on, track) {
+        (1, track) => Ok(Command::AutoAim { on: true, track }),
+        (0, None) => Ok(Command::AutoAim {
+            on: false,
+            track: None,
+        }),
+        _ => Err(CommandError::Malformed),
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StateSnapshot {
     pub armed: bool,
@@ -109,12 +128,20 @@ pub struct StateSnapshot {
     pub battery_pct: u8,
     pub gimbal: Option<(u16, u16)>,
     pub held_pusher_us: Option<u16>,
+    pub vision_link: bool,
+    pub auto_aim: bool,
+    pub target_in_view: bool,
+    pub selected_track: Option<u8>,
 }
 
 impl StateSnapshot {
     pub fn encode(&self) -> [u8; STATE_LEN] {
-        let flags =
-            u8::from(self.armed) | u8::from(self.ready) << 1 | u8::from(self.arm_switch) << 2;
+        let flags = u8::from(self.armed)
+            | u8::from(self.ready) << 1
+            | u8::from(self.arm_switch) << 2
+            | u8::from(self.vision_link) << 3
+            | u8::from(self.auto_aim) << 4
+            | u8::from(self.target_in_view) << 5;
         let [mv_lo, mv_hi] = self.battery_mv.unwrap_or(0).to_le_bytes();
         let (pan, tilt) = self.gimbal.unwrap_or((UNKNOWN_POSITION, UNKNOWN_POSITION));
         let [pan_lo, pan_hi] = pan.to_le_bytes();
@@ -133,6 +160,8 @@ impl StateSnapshot {
             tilt_hi,
             pusher_lo,
             pusher_hi,
+            self.selected_track.unwrap_or(NO_TRACK),
+            0,
         ]
     }
 }
@@ -154,6 +183,7 @@ pub enum RemoteEvent {
     Aborted,
     FireRejected(Rejection),
     MoveFailed,
+    TargetLost { track: u8 },
 }
 
 impl From<Event> for RemoteEvent {
@@ -179,6 +209,7 @@ impl RemoteEvent {
                 Vec::from_slice(&[EVENT_FIRE_REJECTED, rejection_code(rejection)])
             }
             Self::MoveFailed => Vec::from_slice(&[EVENT_MOVE_FAILED]),
+            Self::TargetLost { track } => Vec::from_slice(&[EVENT_TARGET_LOST, track]),
         };
         bytes.expect("every event fits MAX_EVENT_LEN")
     }
@@ -270,7 +301,7 @@ mod tests {
 
     #[test]
     fn rejects_unknown_ops_and_bad_payloads() {
-        assert_eq!(decode_command(&[0x09]), Err(CommandError::UnknownOp));
+        assert_eq!(decode_command(&[0x08]), Err(CommandError::UnknownOp));
         assert_eq!(decode_command(&[]), Err(CommandError::Malformed));
         assert_eq!(decode_command(&[0x01, 0x00]), Err(CommandError::Malformed));
         assert_eq!(decode_command(&[0x03, 0x00]), Err(CommandError::Malformed));
@@ -301,11 +332,15 @@ mod tests {
             battery_pct: 71,
             gimbal: Some((512, 300)),
             held_pusher_us: Some(1200),
+            vision_link: false,
+            auto_aim: false,
+            target_in_view: false,
+            selected_track: None,
         };
 
         assert_eq!(
             state.encode(),
-            [3, 0b101, 2, 0xF0, 0x3C, 71, 0x00, 0x02, 0x2C, 0x01, 0xB0, 0x04]
+            [4, 0b101, 2, 0xF0, 0x3C, 71, 0x00, 0x02, 0x2C, 0x01, 0xB0, 0x04, 0xFF, 0]
         );
     }
 
@@ -320,11 +355,86 @@ mod tests {
             battery_pct: 0,
             gimbal: None,
             held_pusher_us: None,
+            vision_link: false,
+            auto_aim: false,
+            target_in_view: false,
+            selected_track: None,
         };
 
         assert_eq!(
             state.encode(),
-            [3, 0b010, 0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0]
+            [4, 0b010, 0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0xFF, 0]
+        );
+    }
+
+    fn vision_state(flags_on: bool) -> StateSnapshot {
+        StateSnapshot {
+            armed: true,
+            ready: true,
+            arm_switch: true,
+            phase: Phase::Idle,
+            battery_mv: Some(15_000),
+            battery_pct: 80,
+            gimbal: Some((512, 450)),
+            held_pusher_us: None,
+            vision_link: true,
+            auto_aim: flags_on,
+            target_in_view: flags_on,
+            selected_track: flags_on.then_some(4),
+        }
+    }
+
+    #[test]
+    fn encodes_auto_aim_state_byte_exact() {
+        assert_eq!(
+            vision_state(true).encode(),
+            [0x04, 0x3F, 0x00, 0x98, 0x3A, 0x50, 0x00, 0x02, 0xC2, 0x01, 0x00, 0x00, 0x04, 0x00]
+        );
+        assert_eq!(
+            vision_state(false).encode(),
+            [0x04, 0x0F, 0x00, 0x98, 0x3A, 0x50, 0x00, 0x02, 0xC2, 0x01, 0x00, 0x00, 0xFF, 0x00]
+        );
+    }
+
+    #[test]
+    fn decodes_auto_aim() {
+        assert_eq!(
+            decode_command(&[0x07, 0x01, 0x04]),
+            Ok(Command::AutoAim {
+                on: true,
+                track: Some(4)
+            })
+        );
+        assert_eq!(
+            decode_command(&[0x07, 0x01, 0xFF]),
+            Ok(Command::AutoAim {
+                on: true,
+                track: None
+            })
+        );
+        assert_eq!(
+            decode_command(&[0x07, 0x00, 0xFF]),
+            Ok(Command::AutoAim {
+                on: false,
+                track: None
+            })
+        );
+    }
+
+    #[test]
+    fn rejects_malformed_auto_aim() {
+        assert_eq!(
+            decode_command(&[0x07, 0x00, 0x04]),
+            Err(CommandError::Malformed)
+        );
+        assert_eq!(
+            decode_command(&[0x07, 0x02, 0xFF]),
+            Err(CommandError::Malformed)
+        );
+        assert_eq!(decode_command(&[0x07, 0x01]), Err(CommandError::Malformed));
+        assert_eq!(
+            decode_command(&[0x07, 0x01, 0x04, 0x00]),
+            Err(CommandError::Malformed)
         );
     }
 
@@ -348,6 +458,7 @@ mod tests {
             [0x04, 2]
         );
         assert_eq!(RemoteEvent::MoveFailed.encode(), [0x05]);
+        assert_eq!(RemoteEvent::TargetLost { track: 4 }.encode(), [0x06, 4]);
     }
 
     #[test]

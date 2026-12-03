@@ -20,5 +20,6 @@ describe('turret text', () => {
       'Did not fire: the flywheels are cooling down',
     );
     expect(eventText({ kind: 'move-failed' })).toBe('The gimbal did not accept the move');
+    expect(eventText({ kind: 'target-lost', track: 4 })).toBe('Lost target 4');
   });
 });

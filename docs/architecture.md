@@ -59,6 +59,7 @@ Open with `espflash monitor` (or `cargo run`). Typed characters are echoed; Ente
 | `F;0` | Cease fire after the current shot |
 | `B` | Battery voltage, percent and health |
 | `unpair` | Forget all bonded phones |
+| `auto on [id]` / `auto off` | Follow a person from the vision node (`id` picks a track; without it the most central person is chosen), or stop and release the gimbal |
 | `link` | When the vision node was last heard and how many `Targets` arrived in the last second: `vision heard N ms ago, M targets/s` |
 
 ### Vision node (`firmware/vision`)
@@ -172,7 +173,7 @@ The turret is a BLE peripheral for our own [phone app](#phone-app-app). This sec
 | Characteristic | UUID | Properties | Payload |
 |---|---|---|---|
 | Command | `8d6f0002-…` | Write with response | `op u8` + arguments |
-| State | `8d6f0003-…` | Read, Notify | 12 bytes, below |
+| State | `8d6f0003-…` | Read, Notify | 14 bytes, below |
 | Event | `8d6f0004-…` | Notify | `kind u8` + arguments |
 
 Commands. A write that does not decode is answered with ATT error `0x80` (unknown op) or `0x81` (bad length or value); otherwise the outcome arrives as State and Event notifications.
@@ -185,18 +186,21 @@ Commands. A write that does not decode is answered with ATT error `0x80` (unknow
 | `0x04` | Fire | `mode u8` (0 single, 1 burst, 2 auto), `throttle u8` (0–100 %, 0 is rejected), `shots u8` (burst only, capped at `max_shots`) |
 | `0x05` | Cease fire | – |
 | `0x06` | Pusher calibration | `pulse_us u16`: 500–2500 holds the pusher at that pulse, 0 releases it to retracted. Ignored while armed; `arm` and losing the link release it |
+| `0x07` | Auto-aim | `on u8` (0 off, 1 on), `track u8`: the track id to follow, `0xFF` for none (the turret chooses when on). Off with a track id is rejected with `0x81`. Auto-aim only moves the gimbal; it never arms or fires |
 
 State, notified on change at most every 50 ms, once when notifications are turned on, and readable at any time:
 
 | Byte | Field |
 |---|---|
-| 0 | Protocol version, currently 3; the app refuses versions it does not know |
-| 1 | Flags: bit 0 armed, bit 1 fire sequencer idle and cooled down, bit 2 physical arm switch on |
+| 0 | Protocol version, currently 4; the app refuses versions it does not know |
+| 1 | Flags: bit 0 armed, bit 1 fire sequencer idle and cooled down, bit 2 physical arm switch on, bit 3 vision node heard recently, bit 4 auto-aim on, bit 5 the selected person is in view |
 | 2 | Fire phase: 0 idle, 1 spin-up, 2 pushing, 3 retracting, 4 spin-down |
 | 3–4 | Battery pack mV, 0 until the first reading |
 | 5 | Battery percent |
 | 6–7, 8–9 | Last commanded pan, tilt; `0xFFFF` before the first move |
 | 10–11 | Pulse the pusher is held at for calibration, µs; 0 when not held |
+| 12 | Track id auto-aim follows, `0xFF` when none |
+| 13 | Reserved, 0; ignored on decode |
 
 Events, sent whatever started the action (console or app); a pending State change is flushed first so the two stay in order:
 
@@ -207,6 +211,7 @@ Events, sent whatever started the action (console or app); a pending State chang
 | `0x03` | Sequence aborted (disarm or link loss) | – |
 | `0x04` | Fire rejected | `reason u8`: 0 disarmed, 1 busy, 2 cooling down, 3 no throttle |
 | `0x05` | Gimbal move failed | – |
+| `0x06` | Target lost (auto-aim dropped the selected person) | `track u8` |
 
 ## Vision stream protocol
 
@@ -229,7 +234,7 @@ Angular 22 PWA over Web Bluetooth, for Chromium on Android and desktop. It is se
 | Path (`app/src/app/`) | Role |
 |---|---|
 | `protocol/turret-protocol.ts` | The [BLE protocol](#ble-protocol) codec, the TypeScript twin of `turret_core::remote`. Its tests use the same byte vectors as the Rust tests |
-| `link/` | `TurretLink` interface and the Web Bluetooth implementation. `CommandQueue` keeps one write in flight: a newer Aim or Pusher command replaces a queued one, Disarm drops everything queued, and Cease fire jumps ahead of queued Fire |
+| `link/` | `TurretLink` interface and the Web Bluetooth implementation. `CommandQueue` keeps one write in flight: a newer Aim, Auto-aim or Pusher command replaces a queued one, Disarm drops everything queued, and Cease fire jumps ahead of queued Fire |
 | `turret/turret.ts` | Connection, state, event log and shots as signals; the only place commands are sent from |
 | `aim/aim-controller.ts` | Rate-control joystick maths: deadzone, expo, integration, clamp to each axis's range, at most one Aim per 50 ms. While the stick is held, each Aim targets 150 ms ahead at the stick's rate (SC15 speed is about one position unit per second), so a late packet does not stop the servo; release sends the aim itself. Tunables are in `AIM_TUNING`; its pan and tilt ranges mirror the gimbal limits in `TurretConfig`, so keep them in step |
 | `protocol/vision-stream.ts` | The [vision stream](#vision-stream-protocol) codec, the TypeScript twin of `vision_core::stream` |

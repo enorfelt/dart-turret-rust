@@ -48,6 +48,19 @@ describe('CommandQueue', () => {
     expect(sent).toEqual([aim(1), aim(3)]);
   });
 
+  it('replaces a queued auto-aim command with the newer one', async () => {
+    const { queue, sent, completeWrite } = harness();
+    const autoAim = (track: number | null): Command => ({ op: 'auto-aim', on: true, track });
+
+    queue.push(aim(1));
+    queue.push(autoAim(2));
+    queue.push(autoAim(3));
+    await completeWrite();
+    await completeWrite();
+
+    expect(sent).toEqual([aim(1), autoAim(3)]);
+  });
+
   it('replaces a queued pusher command with the newer one', async () => {
     const { queue, sent, completeWrite } = harness();
     const pusher = (pulseUs: number | null): Command => ({ op: 'pusher', pulseUs });

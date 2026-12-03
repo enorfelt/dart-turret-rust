@@ -6,11 +6,12 @@ export const STATE_UUID = characteristicUuid('0003');
 export const EVENT_UUID = characteristicUuid('0004');
 export const DEVICE_NAME_PREFIX = 'DART';
 
-export const PROTOCOL_VERSION = 3;
+export const PROTOCOL_VERSION = 4;
 export const PUSHER_MIN_US = 500;
 export const PUSHER_MAX_US = 2500;
-const STATE_LENGTH = 12;
+const STATE_LENGTH = 14;
 const UNKNOWN = 0xffff;
+const NO_TRACK = 0xff;
 
 export type FireMode = 'single' | 'burst' | 'auto';
 export type FirePhase = 'idle' | 'spin-up' | 'pushing' | 'retracting' | 'spin-down';
@@ -26,7 +27,8 @@ export type Command =
   | { op: 'aim'; pan: number; tilt: number; panSpeed: number; tiltSpeed: number }
   | { op: 'fire'; mode: FireMode; throttlePct: number; shots: number }
   | { op: 'cease-fire' }
-  | { op: 'pusher'; pulseUs: number | null };
+  | { op: 'pusher'; pulseUs: number | null }
+  | { op: 'auto-aim'; on: boolean; track: number | null };
 
 export type AimCommand = Omit<Extract<Command, { op: 'aim' }>, 'op'>;
 
@@ -44,6 +46,10 @@ export interface TurretState {
   batteryPct: number;
   gimbal: GimbalPosition | null;
   heldPusherUs: number | null;
+  visionLink: boolean;
+  autoAim: boolean;
+  targetInView: boolean;
+  selectedTrack: number | null;
 }
 
 export type TurretEvent =
@@ -51,7 +57,8 @@ export type TurretEvent =
   | { kind: 'finished'; shots: number }
   | { kind: 'aborted' }
   | { kind: 'fire-rejected'; reason: Rejection }
-  | { kind: 'move-failed' };
+  | { kind: 'move-failed' }
+  | { kind: 'target-lost'; track: number };
 
 export class ProtocolError extends Error {
   override name = 'ProtocolError';
@@ -97,6 +104,8 @@ export function encodeCommand(command: Command): Uint8Array<ArrayBuffer> {
       view.setUint16(1, command.pulseUs ?? 0, true);
       return bytes;
     }
+    case 'auto-aim':
+      return Uint8Array.of(0x07, command.on ? 1 : 0, command.track ?? NO_TRACK);
   }
 }
 
@@ -120,15 +129,20 @@ export function decodeState(view: DataView): TurretState {
   const pan = view.getUint16(6, true);
   const tilt = view.getUint16(8, true);
   const heldPusherUs = view.getUint16(10, true);
+  const selectedTrack = view.getUint8(12);
   return {
     armed: (flags & 0b001) !== 0,
     ready: (flags & 0b010) !== 0,
     armSwitch: (flags & 0b100) !== 0,
+    visionLink: (flags & 0b1000) !== 0,
+    autoAim: (flags & 0b10000) !== 0,
+    targetInView: (flags & 0b100000) !== 0,
     phase,
     batteryMv: batteryMv === 0 ? null : batteryMv,
     batteryPct: view.getUint8(5),
     gimbal: pan === UNKNOWN || tilt === UNKNOWN ? null : { pan, tilt },
     heldPusherUs: heldPusherUs === 0 ? null : heldPusherUs,
+    selectedTrack: selectedTrack === NO_TRACK ? null : selectedTrack,
   };
 }
 
@@ -151,6 +165,8 @@ export function decodeEvent(view: DataView): TurretEvent | null {
     }
     case 0x05:
       return { kind: 'move-failed' };
+    case 0x06:
+      return length < 2 ? null : { kind: 'target-lost', track: view.getUint8(1) };
     default:
       return null;
   }

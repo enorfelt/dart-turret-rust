@@ -18,6 +18,7 @@ export class CommandQueue {
         this.pending = [command, ...this.pending.filter((queued) => queued.op !== 'fire')];
         break;
       case 'aim':
+      case 'auto-aim':
       case 'pusher': {
         const queued = this.pending.findIndex((pending) => pending.op === command.op);
         if (queued >= 0) {

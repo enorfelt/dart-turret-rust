@@ -39,6 +39,7 @@ commands:
   F;0                     cease fire
   B                       battery level
   unpair                  forget all paired phones
+  auto on [id] | off      follow a person from the vision node (not available yet)
   link                    show when the vision node was last heard and its targets per second";
 
 pub enum Input {
@@ -212,6 +213,10 @@ impl State {
             battery_pct: self.battery.map_or(0, |reading| reading.percent),
             gimbal: self.gimbal,
             held_pusher_us: self.held_pusher_us,
+            vision_link: false,
+            auto_aim: false,
+            target_in_view: false,
+            selected_track: None,
         }
     }
 }
@@ -361,6 +366,7 @@ fn handle(
                 None => println!("vision never heard"),
             }
         }
+        Command::AutoAim { .. } => println!("auto-aim not available yet"),
         Command::Help => println!("{HELP}"),
     }
 }

@@ -84,7 +84,7 @@ describe('App', () => {
     const host: HTMLElement = fixture.nativeElement;
     await TestBed.inject(Turret).connect();
 
-    link.notifyState([3, 0b010, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0, 0]);
+    link.notifyState([4, 0b010, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0, 0, 0xff, 0]);
     await fixture.whenStable();
 
     expect(button(host, 'Arm switch off')!.disabled).toBe(true);
@@ -136,7 +136,7 @@ describe('App', () => {
     await fixture.whenStable();
     button(host, '+10')!.click();
     await fixture.whenStable();
-    link.notifyState([...IDLE_STATE.slice(0, 10), 0xba, 0x04]);
+    link.notifyState([...IDLE_STATE.slice(0, 10), 0xba, 0x04, ...IDLE_STATE.slice(12)]);
     await fixture.whenStable();
     expect(host.textContent).toContain('Holding at 1210 µs');
     button(host, 'Release')!.click();

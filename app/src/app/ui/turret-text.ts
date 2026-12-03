@@ -35,5 +35,7 @@ export function eventText(event: TurretEvent): string {
       return `Did not fire: ${REJECTION_TEXT[event.reason]}`;
     case 'move-failed':
       return 'The gimbal did not accept the move';
+    case 'target-lost':
+      return `Lost target ${event.track}`;
   }
 }

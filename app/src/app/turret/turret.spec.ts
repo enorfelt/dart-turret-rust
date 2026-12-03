@@ -43,6 +43,10 @@ describe('Turret', () => {
       batteryPct: 71,
       gimbal: { pan: 512, tilt: 300 },
       heldPusherUs: null,
+      visionLink: false,
+      autoAim: false,
+      targetInView: false,
+      selectedTrack: null,
     });
     expect(turret.batteryVolts()).toBe(15.6);
   });
@@ -92,7 +96,7 @@ describe('Turret', () => {
     const turret = await connected();
     expect(turret.armSwitchOn()).toBe(true);
 
-    link.notifyState([3, 0b010, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0, 0]);
+    link.notifyState([4, 0b010, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0, 0, 0xff, 0]);
 
     expect(turret.armSwitchOn()).toBe(false);
   });
@@ -100,7 +104,7 @@ describe('Turret', () => {
   it('cannot fire while armed but busy', async () => {
     const turret = await connected();
 
-    link.notifyState([3, 0b101, 1, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0, 0]);
+    link.notifyState([4, 0b101, 1, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0, 0, 0xff, 0]);
 
     expect(turret.armed()).toBe(true);
     expect(turret.canFire()).toBe(false);
@@ -161,7 +165,7 @@ describe('Turret', () => {
 
     turret.holdPusher(1200);
     await settle();
-    link.notifyState([...IDLE_STATE.slice(0, 10), 0xb0, 0x04]);
+    link.notifyState([...IDLE_STATE.slice(0, 10), 0xb0, 0x04, ...IDLE_STATE.slice(12)]);
     expect(turret.heldPusherUs()).toBe(1200);
     turret.releasePusher();
     await settle();
@@ -185,7 +189,7 @@ describe('Turret', () => {
 
   it('releases a held pusher when the page is hidden', async () => {
     await connected();
-    link.notifyState([...IDLE_STATE.slice(0, 10), 0xb0, 0x04]);
+    link.notifyState([...IDLE_STATE.slice(0, 10), 0xb0, 0x04, ...IDLE_STATE.slice(12)]);
     const document = TestBed.inject(DOCUMENT);
     vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
 
