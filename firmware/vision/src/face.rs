@@ -40,7 +40,12 @@ pub struct PersonDetection {
 
 impl PersonDetection {
     pub fn rect(&self) -> Rect {
-        Rect::new(self.x0, self.y0, self.x1, self.y1)
+        Rect::new(
+            self.x0,
+            self.y0,
+            self.x1.saturating_add(1),
+            self.y1.saturating_add(1),
+        )
     }
 }
 

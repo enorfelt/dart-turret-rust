@@ -83,6 +83,18 @@ describe('overlay', () => {
   it('never goes above 0.3 of a cut-off box', () =>
     expect(chestPoint(person(100, 100, 80, 140), 320, 240)).toEqual({ x: 140, y: 142 }));
 
+  it('treats a box ending one row above the frame bottom as cut off', () =>
+    expect(chestPoint(person(80, 30, 160, 209), 320, 240)).toEqual({ x: 160, y: 110 }));
+
+  it('treats a box ending two rows above the frame bottom as cut off', () =>
+    expect(chestPoint(person(80, 30, 160, 208), 320, 240)).toEqual({ x: 160, y: 110 }));
+
+  it('treats a box ending three rows above the frame bottom as a full body', () =>
+    expect(chestPoint(person(80, 27, 160, 210), 320, 240)).toEqual({ x: 160, y: 90 }));
+
+  it('never aims below the bottom of a wide cut-off box', () =>
+    expect(chestPoint(person(0, 199, 320, 40), 320, 240)).toEqual({ x: 160, y: 239 }));
+
   it('treats a box touching the top like a full body', () =>
     expect(chestPoint(person(100, 0, 60, 200), 320, 240)).toEqual({ x: 130, y: 60 }));
 

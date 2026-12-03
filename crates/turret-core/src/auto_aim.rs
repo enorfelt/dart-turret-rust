@@ -15,6 +15,7 @@ pub struct AutoAimConfig {
     pub max_speed: u16,
     pub chest_fraction: f32,
     pub shoulder_ratio: f32,
+    pub bottom_tolerance_px: u16,
     pub default_interval_ms: u32,
 }
 
@@ -32,6 +33,7 @@ impl AutoAimConfig {
         max_speed: 1000,
         chest_fraction: 0.3,
         shoulder_ratio: 0.5,
+        bottom_tolerance_px: 2,
         default_interval_ms: 170,
     };
 }
@@ -69,16 +71,15 @@ fn abs(value: f32) -> f32 {
 // Snapped to half pixels so f32 noise (0.3 * 200 = 60.000004) does not leak into callers.
 pub fn aim_point(person: &Person, _width: u16, height: u16, config: &AutoAimConfig) -> (f32, f32) {
     let top = f32::from(person.y);
+    let bottom = top + f32::from(person.h);
     let x = f32::from(person.x) + f32::from(person.w) / 2.0;
     let chest = top + config.chest_fraction * f32::from(person.h);
-    let touches_bottom = u32::from(person.y) + u32::from(person.h) >= u32::from(height);
+    let touches_bottom =
+        u32::from(person.y) + u32::from(person.h) + u32::from(config.bottom_tolerance_px)
+            >= u32::from(height);
     let y = if touches_bottom {
         let shoulders = top + config.shoulder_ratio * f32::from(person.w);
-        if shoulders > chest {
-            shoulders
-        } else {
-            chest
-        }
+        shoulders.min(bottom).max(chest)
     } else {
         chest
     };
@@ -411,6 +412,38 @@ mod tests {
         assert_eq!(
             aim_point(&person(1, 100, 100, 80, 140), 320, 240, &CFG),
             (140.0, 142.0)
+        );
+    }
+
+    #[test]
+    fn box_ending_one_row_above_the_frame_bottom_counts_as_cut() {
+        assert_eq!(
+            aim_point(&person(1, 80, 30, 160, 209), 320, 240, &CFG),
+            (160.0, 110.0)
+        );
+    }
+
+    #[test]
+    fn box_ending_two_rows_above_the_frame_bottom_counts_as_cut() {
+        assert_eq!(
+            aim_point(&person(1, 80, 30, 160, 208), 320, 240, &CFG),
+            (160.0, 110.0)
+        );
+    }
+
+    #[test]
+    fn box_ending_three_rows_above_the_frame_bottom_is_a_full_body() {
+        assert_eq!(
+            aim_point(&person(1, 80, 30, 160, 207), 320, 240, &CFG),
+            (160.0, 92.0)
+        );
+    }
+
+    #[test]
+    fn wide_cut_box_aims_no_lower_than_its_bottom() {
+        assert_eq!(
+            aim_point(&person(1, 0, 199, 320, 40), 320, 240, &CFG),
+            (160.0, 239.0)
         );
     }
 

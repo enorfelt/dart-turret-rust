@@ -8,6 +8,7 @@ export const OVERLAY_TUNING = {
   labelHeight: 16,
   chestFraction: 0.3,
   shoulderRatio: 0.5,
+  bottomTolerancePx: 2,
 } as const;
 
 export interface Point {
@@ -41,10 +42,10 @@ export function labelTop(face: VisionBox): number {
 
 export function chestPoint(box: VisionBox, width: number, height: number): Point {
   const fromHeight = OVERLAY_TUNING.chestFraction * box.height;
-  const offset =
-    box.y + box.height >= height
-      ? Math.max(OVERLAY_TUNING.shoulderRatio * box.width, fromHeight)
-      : fromHeight;
+  const touchesBottom = box.y + box.height + OVERLAY_TUNING.bottomTolerancePx >= height;
+  const offset = touchesBottom
+    ? Math.max(Math.min(OVERLAY_TUNING.shoulderRatio * box.width, box.height), fromHeight)
+    : fromHeight;
   return { x: box.x + box.width / 2, y: box.y + offset };
 }
 
