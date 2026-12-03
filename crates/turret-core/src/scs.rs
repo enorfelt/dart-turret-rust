@@ -126,6 +126,23 @@ pub fn parse_status(bytes: &[u8]) -> Result<Status, StatusError> {
     })
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reply {
+    Nothing,
+    Partial(StatusError),
+    Done(Result<Status, StatusError>),
+}
+
+pub fn parse_reply(received: &[u8], request: &[u8]) -> Reply {
+    if request.starts_with(received) {
+        return Reply::Nothing;
+    }
+    match parse_status(strip_echo(received, request)) {
+        Err(error @ (StatusError::Incomplete | StatusError::BadHeader)) => Reply::Partial(error),
+        result => Reply::Done(result),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -241,6 +258,58 @@ mod tests {
         let reply = [0xFF, 0xFF, 0x01, 0x02, 0x00, 0xFC];
 
         assert_eq!(strip_echo(&reply, &ping(1)), &reply);
+    }
+
+    const PING_1_STATUS: [u8; 6] = [0xFF, 0xFF, 0x01, 0x02, 0x00, 0xFC];
+
+    fn echo_then(status: &[u8]) -> Vec<u8, 32> {
+        let mut bus: Vec<u8, 32> = Vec::from_slice(&ping(1)).unwrap();
+        bus.extend_from_slice(status).unwrap();
+        bus
+    }
+
+    #[test]
+    fn nothing_or_part_of_the_echo_is_no_reply_yet() {
+        let request = ping(1);
+        assert_eq!(parse_reply(&[], &request), Reply::Nothing);
+        assert_eq!(parse_reply(&request[..3], &request), Reply::Nothing);
+        assert_eq!(parse_reply(&request, &request), Reply::Nothing);
+    }
+
+    #[test]
+    fn echo_and_part_of_the_status_is_partial() {
+        assert_eq!(
+            parse_reply(&echo_then(&PING_1_STATUS[..1]), &ping(1)),
+            Reply::Partial(StatusError::BadHeader)
+        );
+        assert_eq!(
+            parse_reply(&echo_then(&PING_1_STATUS[..4]), &ping(1)),
+            Reply::Partial(StatusError::Incomplete)
+        );
+    }
+
+    #[test]
+    fn echo_and_status_is_done() {
+        let Reply::Done(Ok(status)) = parse_reply(&echo_then(&PING_1_STATUS), &ping(1)) else {
+            panic!();
+        };
+        assert_eq!((status.id, status.error), (1, 0));
+    }
+
+    #[test]
+    fn status_without_echo_is_done() {
+        assert!(matches!(
+            parse_reply(&PING_1_STATUS, &ping(1)),
+            Reply::Done(Ok(_))
+        ));
+    }
+
+    #[test]
+    fn corrupt_status_is_done_with_its_error() {
+        assert_eq!(
+            parse_reply(&echo_then(&[0xFF, 0xFF, 0x01, 0x02, 0x00, 0x00]), &ping(1)),
+            Reply::Done(Err(StatusError::BadChecksum))
+        );
     }
 
     #[test]

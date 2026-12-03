@@ -1,12 +1,14 @@
+use std::time::{Duration, Instant};
+
 use esp_idf_svc::hal::delay::TickType;
 use esp_idf_svc::hal::gpio::{AnyIOPin, AnyInputPin, AnyOutputPin};
 use esp_idf_svc::hal::uart::{config::Config, UartDriver, UART1};
 use esp_idf_svc::hal::units::Hertz;
 use esp_idf_svc::sys::{EspError, ESP_ERR_TIMEOUT};
 use turret_core::config::GimbalConfig;
-use turret_core::scs::{self, Status, StatusError, MAX_PACKET};
+use turret_core::scs::{self, Reply, Status, StatusError, MAX_PACKET};
 
-const REPLY_TIMEOUT: TickType = TickType::new_millis(20);
+const REPLY_TIMEOUT: Duration = Duration::from_millis(20);
 
 #[derive(Debug)]
 pub enum ReplyError {
@@ -123,16 +125,29 @@ impl Gimbal {
     fn transact(&self, request: &[u8]) -> Result<Status, ReplyError> {
         self.uart.clear_rx().map_err(ReplyError::Bus)?;
         self.uart.write(request).map_err(ReplyError::Bus)?;
-        let mut reply = [0u8; 2 * MAX_PACKET];
-        let received = match self.uart.read(&mut reply, REPLY_TIMEOUT.ticks()) {
-            Ok(received) => received,
-            Err(error) if error.code() == ESP_ERR_TIMEOUT => 0,
-            Err(error) => return Err(ReplyError::Bus(error)),
-        };
-        let reply = scs::strip_echo(&reply[..received], request);
-        if reply.is_empty() {
-            return Err(ReplyError::NoReply);
+        let deadline = Instant::now() + REPLY_TIMEOUT;
+        let mut buffer = [0u8; 2 * MAX_PACKET];
+        let mut received = 0;
+        loop {
+            let pending = match scs::parse_reply(&buffer[..received], request) {
+                Reply::Done(result) => return result.map_err(ReplyError::Corrupt),
+                pending => pending,
+            };
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() || received == buffer.len() {
+                return Err(match pending {
+                    Reply::Partial(error) => ReplyError::Corrupt(error),
+                    _ => ReplyError::NoReply,
+                });
+            }
+            match self
+                .uart
+                .read(&mut buffer[received..], TickType::from(remaining).ticks())
+            {
+                Ok(count) => received += count,
+                Err(error) if error.code() == ESP_ERR_TIMEOUT => {}
+                Err(error) => return Err(ReplyError::Bus(error)),
+            }
         }
-        scs::parse_status(reply).map_err(ReplyError::Corrupt)
     }
 }
