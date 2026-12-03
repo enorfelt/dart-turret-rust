@@ -4,6 +4,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use esp_idf_svc::hal::gpio::{Input as GpioInput, PinDriver};
+use esp_idf_svc::sys::{heap_caps_get_free_size, MALLOC_CAP_INTERNAL};
 use turret_core::arm_switch::ArmSwitch;
 use turret_core::battery::Health;
 use turret_core::command::Command;
@@ -73,9 +74,7 @@ impl Turret {
         let mut state = State::default();
         let mut sent_state = None;
 
-        let internal = unsafe {
-            esp_idf_svc::sys::heap_caps_get_free_size(esp_idf_svc::sys::MALLOC_CAP_INTERNAL)
-        };
+        let internal = unsafe { heap_caps_get_free_size(MALLOC_CAP_INTERNAL) };
         log::info!("turret ready, disarmed, {internal} B internal RAM free; type help");
         loop {
             let now_ms = boot.elapsed().as_millis() as u64;

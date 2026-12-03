@@ -69,7 +69,9 @@ fn main() -> anyhow::Result<()> {
     let (inputs, received) = mpsc::channel();
     let (wifi_modem, bluetooth_modem) = peripherals.modem.split();
     let remote = ble::start(bluetooth_modem, inputs.clone(), PASSKEY)?;
-    link::start(wifi_modem, inputs.clone(), VISION_MAC, DART_LINK_KEY)?;
+    if let Err(error) = link::start(wifi_modem, inputs.clone(), VISION_MAC, DART_LINK_KEY) {
+        log::error!("vision link failed, continuing without it: {error:#}");
+    }
     console::start(inputs)?;
 
     Turret {
