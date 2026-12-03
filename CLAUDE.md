@@ -27,6 +27,7 @@ cd hardware/turret-pdb && python3 tools/generate.py && tools/export.sh        # 
 cd hardware/turret-pdb/tools && .venv/bin/python -m unittest test_tray && .venv/bin/python tray.py   # stack tray: tests, STLs in out/tray/
 cd hardware/turret-pdb/tools && .venv/bin/python -m unittest test_esc_holder && .venv/bin/python esc_holder.py   # ESC holder: tests, STL in out/esc-holder/
 cd hardware/turret-pdb/tools && .venv/bin/python -m unittest test_battery_shim && .venv/bin/python battery_shim.py   # battery front-cover shims: tests, STLs in out/battery-shim/
+cd hardware/vision-mount && ../turret-pdb/tools/.venv/bin/python -m unittest test_vision_mount && ../turret-pdb/tools/.venv/bin/python vision_mount.py   # vision mount, camera bridge, plate and cover: tests, STLs in out/ (needs tmp/Turret_FlyWheel_Canon_IRSpeed.stl)
 ```
 
 Flashing from Windows without USB passthrough: `pwsh -ExecutionPolicy Bypass -File scripts/flash.ps1 -Port COMx` (add `-Firmware vision` for the vision node).

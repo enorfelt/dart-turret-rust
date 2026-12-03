@@ -26,7 +26,7 @@ MOUNT = {
     "pitch": 2.54,
     "pins": 20,
     "first_pin": 1.0,
-    "slot_w": 1.6,
+    "pin_slot_w": 1.6,
     "slot_margin": 0.8,
     "dupont": (3.2, 3.4),
     "floor_t": 2.0,
@@ -44,18 +44,35 @@ MOUNT = {
     "shield_h": 3.1,
     "shield_gap": 0.3,
     "connector_back": 22.5,
-    "bar_l": 8.0,
+    "screw_off": 4.5,
+    "bar_gap": 1.6,
+    "bar_back": 8.5,
     "bar_t": 3.0,
-    "bar_gap": 0.5,
     "clear_d": 3.4,
-    "cam_w": 8.6,
-    "cam_side_clear": 0.9,
+    "cam_board": 8.0,
+    "cam_depth": 5.4,
+    "cam_back": 1.0,
+    "cam_bottom": 8.0,
+    "cam_clear": 0.1,
+    "cam_side_clear": 0.15,
     "cam_side_t": 2.0,
-    "cam_pocket": 8.2,
-    "visor_t": 2.0,
+    "lens_d": 6.9,
+    "lens_l": 3.5,
+    "lens_recess": 0.2,
+    "slot_w": 7.5,
+    "cam_cable": 9.5,
+    "cable_w": 6.0,
+    "flex_in": 0.55,
+    "flex_entry": 1.1,
+    "pin_d": 1.75,
+    "pin_hole": 1.95,
+    "pin_x": 2.0,
+    "plate_t": 2.0,
+    "plate_clear": 0.15,
+    "plate_above": 1.5,
+    "groove_d": 0.8,
+    "groove_wall": 1.2,
     "visor_top": 19.0,
-    "lens_slot": (5.8, 7.0, 17.0),
-    "lens_flare": 1.0,
     "usb_h": 3.2,
     "cover_t": 1.6,
     "cover_side_t": 1.8,
@@ -66,7 +83,7 @@ MOUNT = {
     "hump_gap": 0.3,
     "hump_chamfer": 2.0,
     "hump_tail": 8.0,
-    "window": (7.0, 6.5, 17.5),
+    "window_d": 7.3,
     "window_flare": 1.0,
     "vents": 4,
     "vent": (1.6, 3.2, 10.5, 18.0),
@@ -79,7 +96,8 @@ MOUNT = {
 
 
 def load_stl(path):
-    data = open(path, "rb").read()
+    with open(path, "rb") as f:
+        data = f.read()
     n = int.from_bytes(data[80:84], "little")
     dt = np.dtype([("n", "<f4", 3), ("v", "<f4", (3, 3)), ("a", "<u2")])
     tris = np.frombuffer(data[84:84 + n * 50], dtype=dt)["v"].reshape(-1, 3).astype(np.float64)
@@ -112,6 +130,10 @@ def box(x0, x1, y0, y1, z0, z1):
 
 def xcyl(y, z, x0, x1, d):
     return Manifold.cylinder(x1 - x0, d / 2, d / 2, SEGMENTS).rotate((0.0, 90.0, 0.0)).translate((x0, y, z))
+
+
+def zcyl(x, y, z0, z1, d):
+    return Manifold.cylinder(z1 - z0, d / 2, d / 2, SEGMENTS).translate((x, y, z0))
 
 
 def ycyl(x, z, y0, y1, d):
@@ -156,13 +178,45 @@ def x_front(m=MOUNT):
 
 def bar_x(m=MOUNT):
     flex = board_x(m)["rear"] - m["connector_back"]
-    x1 = flex + m["bar_gap"] + m["bar_l"]
-    return flex, flex + m["bar_gap"], x1
+    return flex, flex + m["bar_gap"], flex + m["bar_back"]
 
 
 def screw_x(m=MOUNT):
-    _, b0, b1 = bar_x(m)
-    return (b0 + b1) / 2
+    return bar_x(m)[0] + m["screw_off"]
+
+
+def cam_x(m=MOUNT):
+    back = bar_x(m)[0] + m["cam_back"]
+    front = back - m["cam_depth"]
+    p0 = back + m["cam_clear"]
+    return {
+        "back": back,
+        "front": front,
+        "lens_front": front - m["lens_l"],
+        "flex": back - m["flex_in"],
+        "plate": (p0, p0 + m["plate_t"]),
+    }
+
+
+def cam_levels(m=MOUNT):
+    bottom = levels(m)["pcb_top"] + m["cam_bottom"]
+    return {"bottom": bottom, "centre": bottom + m["cam_board"] / 2, "top": bottom + m["cam_board"]}
+
+
+def flex_length(m=MOUNT):
+    return cam_x(m)["flex"] - bar_x(m)[0] + m["cam_bottom"] - m["flex_entry"]
+
+
+def window_centre(m=MOUNT):
+    return cam_levels(m)["centre"]
+
+
+def pin_y(m=MOUNT):
+    return cam_levels(m)["bottom"] - m["pin_d"] + m["pin_hole"] / 2
+
+
+def plate_y(m=MOUNT):
+    return cam_levels(m)["bottom"] + m["plate_above"], levels(m)["pcb_top"] + m["visor_top"]
 
 
 def pin_xs(m=MOUNT):
@@ -206,7 +260,7 @@ def base(original, m=MOUNT):
 
     cuts = [box(xf + 3.0, m["sleeve_front_x"] - 1.5, fb - 1, ft + 1, zc - m["window_half"], zc + m["window_half"])]
     xs = pin_xs(m)
-    sw = m["slot_w"]
+    sw = m["pin_slot_w"]
     dw, dlen = m["dupont"]
     for s in (-1, 1):
         zr = zc + s * m["row_half"]
@@ -217,13 +271,22 @@ def base(original, m=MOUNT):
 
 
 def bridge_x(m=MOUNT):
+    cx = cam_x(m)
     _, b0, b1 = bar_x(m)
-    visor_back = b0 - m["cam_pocket"]
-    return {"visor_front": visor_back - m["visor_t"], "visor_back": visor_back, "bar": (b0, b1)}
+    p0, p1 = cx["plate"]
+    groove = (p0 - m["plate_clear"], p1 + m["plate_clear"])
+    return {
+        "visor_front": cx["front"] - m["lens_l"] - m["lens_recess"],
+        "visor_back": cx["front"],
+        "bar": (b0, b1),
+        "pin": cx["front"] + m["pin_x"],
+        "groove": groove,
+        "wall_back": groove[1] + m["groove_wall"],
+    }
 
 
 def bridge_half(m=MOUNT):
-    pocket = m["cam_w"] / 2 + m["cam_side_clear"]
+    pocket = m["cam_board"] / 2 + m["cam_side_clear"]
     return pocket, pocket + m["cam_side_t"]
 
 
@@ -235,29 +298,61 @@ def bridge(m=MOUNT):
     b0, b1 = bxs["bar"]
     y0 = lv["bridge"]
     top = lv["pcb_top"] + m["visor_top"]
-    pocket_half, side_half = bridge_half(m)
-    visor_front, visor_back = bxs["visor_front"], bxs["visor_back"]
+    pocket, side = bridge_half(m)
+    vf, vb, wb = bxs["visor_front"], bxs["visor_back"], bxs["wall_back"]
 
     parts = [
         box(b0, b1, y0, y0 + m["bar_t"], zc - e["boss"], zc + e["boss"]),
-        box(visor_front, visor_back, y0, top, zc - side_half, zc + side_half),
-        box(visor_front, b1, y0, top, zc - side_half, zc - pocket_half),
-        box(visor_front, b1, y0, top, zc + pocket_half, zc + side_half),
+        box(vf, vb, y0, top, zc - side, zc + side),
+        box(vf, wb, y0, top, zc - side, zc - pocket),
+        box(vf, wb, y0, top, zc + pocket, zc + side),
     ]
     body = Manifold.batch_boolean(parts, OpAdd)
 
-    sw, s0, s1 = m["lens_slot"]
-    ly0, ly1 = lv["pcb_top"] + s0, lv["pcb_top"] + s1
-    f = m["lens_flare"]
-    slot = box(visor_front - 1, visor_back + 1, ly0, ly1, zc - sw / 2, zc + sw / 2)
-    flare = Manifold.batch_hull([
-        box(visor_front + m["visor_t"] * 0.5, visor_front + m["visor_t"] * 0.5 + 0.01, ly0, ly1, zc - sw / 2, zc + sw / 2),
-        box(visor_front - 0.01, visor_front, ly0 - f, ly1 + f, zc - sw / 2 - f, zc + sw / 2 + f),
-    ])
-    cuts = [slot, flare]
+    yc = cam_levels(m)["centre"]
+    w = m["slot_w"]
+    cuts = [
+        box(vf - 1, vb + 1, y0 - 1, yc, zc - w / 2, zc + w / 2),
+        xcyl(yc, zc, vf - 1, vb + 1, w),
+        zcyl(bxs["pin"], pin_y(m), zc - side - 1, zc + side + 1, m["pin_hole"]),
+    ]
+    g0, g1 = bxs["groove"]
+    gy = plate_y(m)[0]
     for s in (-1, 1):
+        z0, z1 = sorted((zc + s * (pocket - 0.01), zc + s * (pocket + m["groove_d"])))
+        cuts.append(box(g0, g1, gy, top + 1, z0, z1))
         cuts.append(ycyl(screw_x(m), zc + s * e["screw"], y0 - 1, y0 + m["bar_t"] + 1, m["clear_d"]))
     return body - Manifold.batch_boolean(cuts, OpAdd)
+
+
+def pin(m=MOUNT):
+    _, side = bridge_half(m)
+    zc = m["axis_z"]
+    y = pin_y(m) - (m["pin_hole"] - m["pin_d"]) / 2
+    return zcyl(bridge_x(m)["pin"], y, zc - side, zc + side, m["pin_d"])
+
+
+def lowering_overlap(m=MOUNT):
+    cx, cl = cam_x(m), cam_levels(m)
+    zc = m["axis_z"]
+    hc, hf = m["cam_board"] / 2, m["cable_w"] / 2
+    drop = 40.0
+    shapes = [
+        box(cx["front"], cx["back"], cl["bottom"], cl["top"], zc - hc, zc + hc),
+        xcyl(cl["centre"], zc, cx["lens_front"], cx["front"] + 0.01, m["lens_d"]),
+        box(cx["flex"] - 0.15, cx["flex"] + 0.15, levels(m)["pcb_top"] + m["flex_entry"], cl["bottom"], zc - hf, zc + hf),
+    ]
+    swept = Manifold.batch_boolean([Manifold.batch_hull([s, s.translate((0, -drop, 0))]) for s in shapes], OpAdd)
+    return (bridge(m) ^ swept).volume()
+
+
+def plate(m=MOUNT):
+    zc = m["axis_z"]
+    pocket, _ = bridge_half(m)
+    p0, p1 = cam_x(m)["plate"]
+    y0, y1 = plate_y(m)
+    half = pocket + m["groove_d"] - m["plate_clear"]
+    return box(p0, p1, y0, y1, zc - half, zc + half)
 
 
 def cprism(x0, x1, y0, y1, zc, half, c, front=True):
@@ -321,21 +416,13 @@ def cover(m=MOUNT):
     xb = m["back_x"]
     xf = x_front(m)
 
-    ww, w0, w1 = m["window"]
-    y0, y1 = lv["pcb_top"] + w0, lv["pcb_top"] + w1
-    f = m["window_flare"]
-    r = ww / 2
-    slot = Manifold.batch_hull([
-        xcyl(y0 + r, zc, hump_front - 1, hump_front + t + 1, ww),
-        xcyl(y1 - r, zc, hump_front - 1, hump_front + t + 1, ww),
-    ])
+    wd, yc, f = m["window_d"], window_centre(m), m["window_flare"]
+    hole = xcyl(yc, zc, hump_front - 1, hump_front + t + 1, wd)
     flare = Manifold.batch_hull([
-        xcyl(y0 + r, zc, hump_front + t * 0.5, hump_front + t * 0.5 + 0.01, ww),
-        xcyl(y1 - r, zc, hump_front + t * 0.5, hump_front + t * 0.5 + 0.01, ww),
-        xcyl(y0 + r, zc, hump_front - 0.01, hump_front, ww + 2 * f),
-        xcyl(y1 - r, zc, hump_front - 0.01, hump_front, ww + 2 * f),
+        xcyl(yc, zc, hump_front + t * 0.5, hump_front + t * 0.5 + 0.01, wd),
+        xcyl(yc, zc, hump_front - 0.01, hump_front, wd + 2 * f),
     ])
-    cuts = [slot, flare, box(xb - t - 1, xb + 1, 0, lv["bridge"] + 0.3, zc - e["cover_in"], zc + e["cover_in"])]
+    cuts = [hole, flare, box(xb - t - 1, xb + 1, 0, lv["bridge"] + 0.3, zc - e["cover_in"], zc + e["cover_in"])]
 
     vw, vp, vz0, vz1 = m["vent"]
     for i in range(m["vents"]):
@@ -367,18 +454,26 @@ def board_model(m=MOUNT):
                    zc + s * m["row_half"] + 1.27) for s in (-1, 1)]
     pins = [box(x - 0.32, x + 0.32, lv["floor_top"] - 6.0, lv["pcb_top"] + 1.5, zc + s * m["row_half"] - 0.32,
                 zc + s * m["row_half"] + 0.32) for x in pin_xs(m) for s in (-1, 1)]
-    flex, b0, _ = bar_x(m)
+    flex = bar_x(m)[0]
     connector = box(flex - 6.0, flex, lv["pcb_top"], lv["pcb_top"] + 2.2, zc - 8.5, zc + 8.5)
     usb = [box(bx["front"] - 0.5, bx["front"] + 7.5, lv["pcb_top"], lv["pcb_top"] + 3.2, zc + s * 5.5 - 4.5,
                zc + s * 5.5 + 4.5) for s in (-1, 1)]
-    cam_front = b0 - m["cam_pocket"] + 0.8
-    cam = box(cam_front, cam_front + 4.5, lv["pcb_top"] + 8.0, lv["pcb_top"] + 16.6, zc - m["cam_w"] / 2, zc + m["cam_w"] / 2)
-    flex_strip = box(flex + 0.1, flex + 0.4, lv["pcb_top"] + 1.0, lv["pcb_top"] + 16.6, zc - 3, zc + 3)
-    return Manifold.batch_boolean([pcb, module, connector, cam, flex_strip] + headers + pins + usb, OpAdd)
+    cx, cl = cam_x(m), cam_levels(m)
+    hc, hf = m["cam_board"] / 2, m["cable_w"] / 2
+    cam = box(cx["front"], cx["back"], cl["bottom"], cl["top"], zc - hc, zc + hc)
+    lens = xcyl(cl["centre"], zc, cx["lens_front"], cx["front"] + 0.01, m["lens_d"])
+    entry = lv["pcb_top"] + m["flex_entry"]
+    flex_up = box(cx["flex"] - 0.15, cx["flex"] + 0.15, entry - 0.15, cl["bottom"] + 0.5, zc - hf, zc + hf)
+    flex_in = box(flex - 1.0, cx["flex"] + 0.15, entry - 0.15, entry + 0.15, zc - hf, zc + hf)
+    return Manifold.batch_boolean([pcb, module, connector, cam, lens, flex_up, flex_in] + headers + pins + usb, OpAdd)
 
 
-def check(parts, board_m):
+def check(parts, board_m, m=MOUNT):
     problems = []
+    if flex_length(m) > m["cam_cable"]:
+        problems.append(f"flex needs {flex_length(m):.1f} mm, cable is {m['cam_cable']:.1f} mm")
+    if "camera-bridge" in parts and lowering_overlap(m) > 0.01:
+        problems.append(f"camera-bridge hits the plugged-in camera while lowering ({lowering_overlap(m):.2f} mm3)")
     named = dict(parts, board=board_m)
     names = list(named)
     for i, a in enumerate(names):
@@ -394,9 +489,14 @@ def check(parts, board_m):
 
 def main(src, out, m=MOUNT):
     original = load_stl(src)
-    parts = {"barrel-vision-mount": base(original, m), "camera-bridge": bridge(m), "vision-cover": cover(m)}
+    parts = {
+        "barrel-vision-mount": base(original, m),
+        "camera-bridge": bridge(m),
+        "camera-plate": plate(m),
+        "vision-cover": cover(m),
+    }
     board = board_model(m)
-    problems = check(parts, board)
+    problems = check(dict(parts, pin=pin(m)), board, m)
     if problems:
         sys.exit("\n".join(problems))
     os.makedirs(out, exist_ok=True)
