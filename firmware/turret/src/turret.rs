@@ -1,4 +1,3 @@
-use std::collections::VecDeque;
 use std::sync::mpsc::Receiver;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -6,6 +5,7 @@ use std::time::{Duration, Instant};
 use esp_idf_svc::hal::gpio::{Input as GpioInput, PinDriver};
 use esp_idf_svc::sys::{heap_caps_get_free_size, MALLOC_CAP_INTERNAL};
 use turret_core::arm_switch::ArmSwitch;
+use turret_core::auto_aim::AutoAimStatus;
 use turret_core::battery::Health;
 use turret_core::command::Command;
 use turret_core::config::TurretConfig;
@@ -18,28 +18,28 @@ use crate::battery::{BatteryMonitor, Reading};
 use crate::ble::Remote;
 use crate::gimbal::Gimbal;
 use crate::light_gate::LightGate;
+use crate::tracking::Tracking;
 
 const LOOP_PERIOD: Duration = Duration::from_millis(5);
 const BATTERY_PERIOD_MS: u64 = 5_000;
-const TARGETS_WINDOW_MS: u64 = 1_000;
 
 const HELP: &str = "\
 commands:
   arm | disarm            enable / disable the flywheels and pusher (arm needs the arm switch on
                           and a battery that is not empty or faulty)
-  status                  show arming, arm switch, fire phase, battery and gimbal
+  status                  show arming, arm switch, fire phase, battery, gimbal, auto-aim and vision link
   ping <id>               ping a serial bus servo
   setid <old> <new>       change a serial bus servo's ID, disarmed only, with only that servo on the bus
   regr <id> <addr> [len]  read 1-8 bytes of a servo's registers
   regw <id> <addr> <val>  write one register byte, disarmed only; not saved past power-off,
                           and the ID (5) and EEPROM lock (48) are refused
   pusher <us> | off       hold the pusher at a pulse (500-2500 us) for calibration, disarmed only
-  P;pan;tilt;vpan;vtilt   move the gimbal in servo units
+  P;pan;tilt;vpan;vtilt   move the gimbal in servo units; turns auto-aim off
   F;1;mode;throttle;burst fire: mode 0 single, 1 burst, 2 auto; throttle 0-100 %
   F;0                     cease fire
   B                       battery level
   unpair                  forget all paired phones
-  auto on [id] | off      follow a person from the vision node (not available yet)
+  auto on [id] | off      follow vision track id with the gimbal; without id, wait for a selection
   link                    show when the vision node was last heard and its targets per second";
 
 pub enum Input {
@@ -72,7 +72,7 @@ impl Turret {
         let boot = Instant::now();
         let mut fire = FireControl::new(config.fire);
         let mut arm_switch = ArmSwitch::new(config.arm_switch_settle_ms);
-        let mut state = State::default();
+        let mut state = State::new(&config);
         let mut sent_state = None;
 
         let internal = unsafe { heap_caps_get_free_size(MALLOC_CAP_INTERNAL) };
@@ -104,17 +104,25 @@ impl Turret {
                     }
                     Input::RemoteLost => {
                         state.held_pusher_us = None;
+                        state.tracking.turn_off();
                         if let Some(event) = fire.disarm(now_ms) {
                             report(event, &remote);
                         }
-                        log::warn!("remote lost, disarmed");
+                        log::warn!("remote lost, disarmed, auto-aim off");
                     }
                     Input::Vision { message, at } => {
                         let heard_ms = at.saturating_duration_since(boot).as_millis() as u64;
-                        state.vision.record(&message, heard_ms);
+                        state.tracking.on_message(
+                            &message,
+                            heard_ms,
+                            &gimbal,
+                            &mut state.gimbal,
+                            &remote,
+                        );
                     }
                 }
             }
+            state.tracking.update(now_ms, &gimbal, &remote);
 
             let phase_before = fire.phase();
             if let Some(blocked_us) = light_gate.take_blocked_us() {
@@ -160,48 +168,27 @@ impl Turret {
     }
 }
 
-#[derive(Default)]
 struct State {
     battery: Option<Reading>,
     gimbal: Option<(u16, u16)>,
     held_pusher_us: Option<u16>,
     next_battery_ms: u64,
-    vision: VisionLink,
-}
-
-#[derive(Default)]
-struct VisionLink {
-    last_heard_ms: Option<u64>,
-    targets_at_ms: VecDeque<u64>,
-}
-
-impl VisionLink {
-    fn record(&mut self, message: &Message, heard_ms: u64) {
-        self.last_heard_ms = Some(heard_ms);
-        if let Message::Targets(_) = message {
-            self.targets_at_ms.push_back(heard_ms);
-            self.forget_before(heard_ms);
-        }
-    }
-
-    fn targets_per_second(&mut self, now_ms: u64) -> usize {
-        self.forget_before(now_ms);
-        self.targets_at_ms.len()
-    }
-
-    fn forget_before(&mut self, now_ms: u64) {
-        while self
-            .targets_at_ms
-            .front()
-            .is_some_and(|&at_ms| now_ms.saturating_sub(at_ms) >= TARGETS_WINDOW_MS)
-        {
-            self.targets_at_ms.pop_front();
-        }
-    }
+    tracking: Tracking,
 }
 
 impl State {
+    fn new(config: &TurretConfig) -> Self {
+        Self {
+            battery: None,
+            gimbal: None,
+            held_pusher_us: None,
+            next_battery_ms: 0,
+            tracking: Tracking::new(config.auto_aim, config.gimbal),
+        }
+    }
+
     fn snapshot(&self, fire: &FireControl, arm_switch: bool, now_ms: u64) -> StateSnapshot {
+        let auto_aim = self.tracking.status();
         StateSnapshot {
             armed: fire.is_armed(),
             ready: fire.is_ready(now_ms),
@@ -213,10 +200,10 @@ impl State {
             battery_pct: self.battery.map_or(0, |reading| reading.percent),
             gimbal: self.gimbal,
             held_pusher_us: self.held_pusher_us,
-            vision_link: false,
-            auto_aim: false,
-            target_in_view: false,
-            selected_track: None,
+            vision_link: self.tracking.link_up(now_ms),
+            auto_aim: auto_aim.on,
+            target_in_view: auto_aim.in_view,
+            selected_track: auto_aim.selected,
         }
     }
 }
@@ -266,16 +253,22 @@ fn handle(
             tilt,
             pan_speed,
             tilt_speed,
-        } => match gimbal.move_to(pan, tilt, pan_speed, tilt_speed) {
-            Ok(position) => {
-                state.gimbal = Some(position);
-                println!("moving to pan {} tilt {}", position.0, position.1);
+        } => {
+            if state.tracking.status().on {
+                state.tracking.turn_off();
+                println!("auto-aim off");
             }
-            Err(error) => {
-                println!("move failed: {error}");
-                remote.event(RemoteEvent::MoveFailed);
+            match gimbal.move_to(pan, tilt, pan_speed, tilt_speed) {
+                Ok(position) => {
+                    state.gimbal = Some(position);
+                    println!("moving to pan {} tilt {}", position.0, position.1);
+                }
+                Err(error) => {
+                    println!("move failed: {error}");
+                    remote.event(RemoteEvent::MoveFailed);
+                }
             }
-        },
+        }
         Command::Ping(id) => match gimbal.ping(id) {
             Ok(status) => println!(
                 "servo {} replied, error flags {:#04x}",
@@ -334,7 +327,7 @@ fn handle(
         },
         Command::Status => {
             println!(
-                "{}, arm switch {}, fire phase {:?}, pusher {}, battery {}, gimbal {}",
+                "{}, arm switch {}, fire phase {:?}, pusher {}, battery {}, gimbal {}, {}, vision link {}",
                 if fire.is_armed() { "armed" } else { "disarmed" },
                 if arm_switch_on { "on" } else { "off" },
                 fire.phase(),
@@ -350,6 +343,8 @@ fn handle(
                     .map_or("not moved yet".into(), |(pan, tilt)| format!(
                         "pan {pan} tilt {tilt}"
                     )),
+                describe_auto_aim(state.tracking.status()),
+                if state.tracking.link_up(now_ms) { "up" } else { "down" },
             );
         }
         Command::Unpair => {
@@ -357,8 +352,8 @@ fn handle(
             println!("forgetting paired phones");
         }
         Command::Link => {
-            let targets_per_second = state.vision.targets_per_second(now_ms);
-            match state.vision.last_heard_ms {
+            let targets_per_second = state.tracking.targets_per_second(now_ms);
+            match state.tracking.last_heard_ms() {
                 Some(heard_ms) => println!(
                     "vision heard {} ms ago, {targets_per_second} targets/s",
                     now_ms.saturating_sub(heard_ms)
@@ -366,7 +361,10 @@ fn handle(
                 None => println!("vision never heard"),
             }
         }
-        Command::AutoAim { .. } => println!("auto-aim not available yet"),
+        Command::AutoAim { on, track } => {
+            state.tracking.set(on, track, now_ms);
+            println!("{}", describe_auto_aim(state.tracking.status()));
+        }
         Command::Help => println!("{HELP}"),
     }
 }
@@ -396,6 +394,22 @@ fn log_health(reading: Reading) {
             reading.pack_mv,
             describe_health(health)
         ),
+    }
+}
+
+fn describe_auto_aim(status: AutoAimStatus) -> String {
+    match status {
+        AutoAimStatus { on: false, .. } => "auto-aim off".into(),
+        AutoAimStatus {
+            selected: Some(track),
+            in_view: true,
+            ..
+        } => format!("auto-aim on, following #{track}"),
+        AutoAimStatus {
+            selected: Some(track),
+            ..
+        } => format!("auto-aim on, waiting for #{track}"),
+        AutoAimStatus { selected: None, .. } => "auto-aim on, no selection".into(),
     }
 }
 

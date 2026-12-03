@@ -6,6 +6,7 @@ mod console;
 mod gimbal;
 mod light_gate;
 mod link;
+mod tracking;
 mod turret;
 
 use std::sync::mpsc;

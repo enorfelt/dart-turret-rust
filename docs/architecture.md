@@ -32,11 +32,11 @@ The mechanical design is the [Dart-Turret](https://www.printables.com/model/3385
 | Arm switch | 47 | Input with pull-up, closed to GND when on | Second pole of the switch cuts the pusher servo's supply. `arm` is refused while it is off, and turning it off disarms; on needs 50 ms without bounce |
 | Manual control | – | BLE peripheral (NimBLE), bonded with a passkey | See [BLE protocol](#ble-protocol) |
 
-The controller board is a Freenove ESP32-S3 WROOM (octal PSRAM, so GPIO 33–37 are unavailable and 38–40 go to the SD slot). Pins are assigned in one place, `firmware/turret/src/board.rs`; power, wiring and parts are in [wiring.md](wiring.md), and two stacked controller boards, made by JLCPCB, are in `hardware/turret-pdb`. Timings, pulse ranges, gimbal limits and battery constants live in `TurretConfig` (`crates/turret-core/src/config.rs`).
+The controller board is a Freenove ESP32-S3 WROOM (octal PSRAM, so GPIO 33–37 are unavailable and 38–40 go to the SD slot). Pins are assigned in one place, `firmware/turret/src/board.rs`; power, wiring and parts are in [wiring.md](wiring.md), and two stacked controller boards, made by JLCPCB, are in `hardware/turret-pdb`. Timings, pulse ranges, gimbal limits, battery constants and the auto-aim tunables (`TurretConfig::auto_aim`) live in `TurretConfig` (`crates/turret-core/src/config.rs`).
 
 ### Firmware structure
 
-Hardware-independent logic is in `crates/turret-core` and unit-tested on the host: the SCS protocol, pulse/duty maths, battery maths, the command parser and the fire sequencer. The firmware runs one 5 ms control loop that owns all actuators. A console thread reads lines from USB-Serial-JTAG and the NimBLE host task decodes Command writes; both send commands over one channel. The ESP-NOW receive callback decodes messages from the vision node onto the same channel, and the startup log prints the turret's station MAC, which is the vision node's `TURRET_MAC`. The loop publishes state snapshots and fire events to a `ble` thread, which rate-limits and notifies them, so no BLE call runs in the control loop. A BLE disconnect disarms. The light gate ISR only stores timestamps in atomics.
+Hardware-independent logic is in `crates/turret-core` and unit-tested on the host: the SCS protocol, pulse/duty maths, battery maths, the command parser, the fire sequencer and the auto-aim control maths. The firmware runs one 5 ms control loop that owns all actuators. A console thread reads lines from USB-Serial-JTAG and the NimBLE host task decodes Command writes; both send commands over one channel. The ESP-NOW receive callback decodes messages from the vision node onto the same channel, and the startup log prints the turret's station MAC, which is the vision node's `TURRET_MAC`. `tracking.rs` runs [auto-aim](#assisted-manual-auto-aim) inside the loop. The loop publishes state snapshots and fire events to a `ble` thread, which rate-limits and notifies them, so no BLE call runs in the control loop. A BLE disconnect disarms and turns auto-aim off. The light gate ISR only stores timestamps in atomics.
 
 The fire sequencer is a non-blocking state machine: spin up → push → retract → (next shot) → linear spin-down → cooldown. It refuses to fire while disarmed, busy, cooling down, or with zero speed. Bursts and auto fire are capped at `max_shots`. Disarm cuts the throttle and retracts the pusher immediately.
 
@@ -48,18 +48,18 @@ Open with `espflash monitor` (or `cargo run`). Typed characters are echoed; Ente
 |---|---|
 | `help` | List commands |
 | `arm` / `disarm` | Allow / stop flywheels and pusher (boots disarmed); `arm` needs the arm switch on and a battery that is not empty or faulty |
-| `status` | Arming, fire phase, battery, last gimbal target |
+| `status` | Arming, fire phase, battery, last gimbal target, auto-aim (`off`, `on, following #id`, `on, waiting for #id` while the track is not in view, `on, no selection`) and the vision link (`up` when heard within 1.5 s) |
 | `ping <id>` | Ping a serial bus servo |
 | `setid <old> <new>` | Change a serial bus servo's ID (0–253): unlock its EEPROM, write the ID, lock it again under the new ID, then ping it. Disarmed only. Every servo on the bus with the old ID takes the new one, so connect only that servo |
 | `regr <id> <addr> [len]` | Read 1–8 bytes of a servo's memory table and print them in decimal |
 | `regw <id> <addr> <val>` | Write one byte of a servo's memory table, for trying settings such as the dead zones (26, 27) or minimum starting force (24–25, big-endian). Disarmed only. The EEPROM stays locked, so the change is lost at power-off; the ID (5) and the lock (48) are refused |
 | `pusher <µs>` / `pusher off` | Hold the pusher at a pulse of 500–2500 µs to calibrate it, or release it to retracted. Disarmed only; `arm` and losing the BLE link release it. The servo only has power with the arm switch on |
-| `P;pan;tilt;vpan;vtilt` | Move the gimbal, servo units |
+| `P;pan;tilt;vpan;vtilt` | Move the gimbal, servo units; turns auto-aim off first |
 | `F;1;mode;throttle;burst` | Fire; mode 0 single, 1 burst, 2 auto; throttle 0–100 % |
 | `F;0` | Cease fire after the current shot |
 | `B` | Battery voltage, percent and health |
 | `unpair` | Forget all bonded phones |
-| `auto on [id]` / `auto off` | Follow a person from the vision node (`id` picks a track; without it the most central person is chosen), or stop and release the gimbal |
+| `auto on [id]` / `auto off` | Turn [auto-aim](#assisted-manual-auto-aim) on and follow vision track `id` (the `#id` that `boxes` prints on the vision console); without `id` it waits for a selection and never picks a person itself. `auto off` stops following and the gimbal holds where it is |
 | `link` | When the vision node was last heard and how many `Targets` arrived in the last second: `vision heard N ms ago, M targets/s` |
 
 ### Vision node (`firmware/vision`)
@@ -138,12 +138,36 @@ With h = 4 cm and the stock OV2640 lens at QVGA (fy ≈ 250–300 px), parallax 
 
 The table and the interpolation live in `turret-core` and are unit-tested on the host. The same function serves every mode:
 - **Manual:** the app draws the floating reticle from the offset the controller reports.
-- **Assisted manual:** the user holds the fixed crosshair on the target and the controller adds the tilt offset before firing.
+- **Assisted manual:** the user, or auto-aim, holds the fixed crosshair on the target and the controller adds the tilt offset before firing.
 - **Autonomous:** the controller adds the tilt offset so the impact point lands on the torso aim point.
 
 The app needs the range and the reticle offset, so State gets new fields in protocol version 3: range in cm with a valid flag, and the reticle offset and radius computed on the controller, so the table lives in one place. Video arrives over Wi-Fi and range over BLE with different delays; that is acceptable for the overlay, but the no-fire-without-range rule always uses the controller's own fresh reading.
 
 ## Targeting loop
+
+There are three modes. In **manual** mode the user aims with the joystick and fires. In **assisted manual** mode (auto-aim) the turret keeps the gimbal on a person the user selected, and the user still decides when to fire. **Autonomous** mode (roadmap step 5) chooses and engages targets itself.
+
+### Assisted manual (auto-aim)
+
+Turned on by the BLE Auto-aim command or the console's `auto on [id]`. The maths is `turret_core::auto_aim` (host-tested); `firmware/turret/src/tracking.rs` runs it in the 5 ms control loop.
+
+1. While the vision link is up (any message within 1.5 s), the loop reads both servos' present position (SCS register 56, 2 bytes, untrimmed back to logical units) every 20 ms into a ring buffer of about a second, and clears it when the link goes down. After a failed read it retries once a second, so a silent servo cannot stretch the loop by the 20 ms reply timeout every period.
+2. Each `Targets` message's capture time is its arrival time minus `age_ms`. The camera is on the tilt stage, so pixel errors are relative to where the gimbal pointed then; the loop looks that position up in the buffer and skips the message when it has no sample within 50 ms.
+3. The aim point is on the selected person's chest, on the box's vertical centre line `chest_fraction` (0.3) of the box height below its top, clear of the head. When the box touches the bottom of the image the person is close and cut off, so it is `top + shoulder_ratio × width` (ratio 0.5) instead, never higher than 0.3 of the height. Outside a dead band of `dead_band_px`, the target is the position at capture plus `gain` × pixel error × units per pixel on each axis, clamped to the gimbal limits, at a speed that covers the move in about one detection interval. Between messages the gimbal is not commanded.
+4. The selection is dropped, with a Target lost event and `target lost: #id` in the log, when the selected track is missing for `lost_after_ms` (default 600 ms), when no `Targets` arrive for that long, or when the selection becomes ambiguous: another person's box overlaps it or comes within `crowd_margin` of it, or the box jumps in size (`max_size_jump`) or position (`max_jump`). Auto-aim stays on and the gimbal holds, so the user can select again.
+5. A manual Aim (BLE or console `P;…`) and a BLE disconnect turn auto-aim off.
+
+Tunables are in `TurretConfig::auto_aim`: `pan_units_per_px`, `tilt_units_per_px`, `gain`, `dead_band_px`, `lost_after_ms`, `crowd_margin`, `max_size_jump`, `max_jump`, `min_speed`/`max_speed` and the aim-point fractions.
+
+**Calibrating units per pixel.** The defaults (0.6 on both axes) are estimates; measure them on the turret:
+1. Put a person or a high-contrast mark in view, run `boxes` on the vision console, and note the centre x.
+2. Pan by +50 with `P;…` and run `boxes` again. `pan_units_per_px` = 50 / (pixel shift).
+3. Repeat with tilt for `tilt_units_per_px`.
+4. Set both in `TurretConfig::default()`.
+
+If the gimbal overshoots and oscillates around a person standing still, lower `gain` or raise `dead_band_px`; if it lags behind a walking person, raise `gain`.
+
+### Autonomous (roadmap step 5)
 
 1. The vision node reports a face box and its classification.
 2. The aim point is placed **below** the face box (torso). The turret never aims at a face.
@@ -153,12 +177,22 @@ The app needs the range and the reticle offset, so State gets new fields in prot
 
 ## Safety requirements
 
+In every mode:
 - A physical arm switch must be on to spin flywheels; BLE disarm and kill work at any time. The switch also cuts the pusher's power in hardware.
+- Rate limit between shots, and a timeout that stops the flywheels.
+- Firing logic never blocks the control loop (the original did).
+
+In autonomous mode (roadmap step 5); in manual and assisted-manual mode the operator is responsible for what is fired at:
 - No fire on uncertainty: unknown, low-confidence or authorized faces are never engaged.
 - Torso aim offset; no fire when the aim point cannot be placed below the face.
 - Minimum engagement range from the lidar; no fire without a valid range reading.
-- Rate limit between shots, and a timeout that stops the flywheels.
-- Firing logic never blocks the control loop (the original did).
+
+In assisted-manual mode (auto-aim):
+- Auto-aim only moves the gimbal. It never arms, fires, or changes the fire sequencer. Firing is the existing Fire command from the user, unchanged.
+- The aim point is on the chest, below the head. The turret never aims at a head.
+- The turret stops following, holds its position and turns auto-aim's selection off when the selected person is lost, the ESP-NOW link goes stale, the BLE link drops, or any manual Aim command arrives. It never picks a new person by itself.
+- The app turns auto-aim off when the page is hidden, as it already disarms.
+- ESP-NOW messages carry boxes and heartbeats only; there is no message type that arms, fires or moves the gimbal directly.
 
 ## BLE protocol
 
@@ -186,7 +220,7 @@ Commands. A write that does not decode is answered with ATT error `0x80` (unknow
 | `0x04` | Fire | `mode u8` (0 single, 1 burst, 2 auto), `throttle u8` (0–100 %, 0 is rejected), `shots u8` (burst only, capped at `max_shots`) |
 | `0x05` | Cease fire | – |
 | `0x06` | Pusher calibration | `pulse_us u16`: 500–2500 holds the pusher at that pulse, 0 releases it to retracted. Ignored while armed; `arm` and losing the link release it |
-| `0x07` | Auto-aim | `on u8` (0 off, 1 on), `track u8`: the track id to follow, `0xFF` for none (the turret chooses when on). Off with a track id is rejected with `0x81`. Auto-aim only moves the gimbal; it never arms or fires |
+| `0x07` | Auto-aim | `on u8` (0 off, 1 on), `track u8`: the track id to follow, `0xFF` for none (on with none waits for a selection; the turret never picks a person itself). Off with a track id is rejected with `0x81`. Auto-aim only moves the gimbal; it never arms or fires |
 
 State, notified on change at most every 50 ms, once when notifications are turned on, and readable at any time:
 

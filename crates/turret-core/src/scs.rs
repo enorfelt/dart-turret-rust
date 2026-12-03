@@ -4,6 +4,7 @@ pub const BROADCAST_ID: u8 = 0xFE;
 pub const ID: u8 = 5;
 pub const GOAL_POSITION: u8 = 42;
 pub const LOCK: u8 = 48;
+pub const PRESENT_POSITION: u8 = 56;
 pub const MAX_PACKET: usize = 16;
 
 const HEADER: [u8; 2] = [0xFF, 0xFF];
@@ -82,6 +83,13 @@ pub struct Status {
     pub data: Vec<u8, MAX_PACKET>,
 }
 
+pub fn position(status: &Status) -> Option<u16> {
+    match *status.data.as_slice() {
+        [high, low] => Some(u16::from_be_bytes([high, low])),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatusError {
     Incomplete,
@@ -133,6 +141,36 @@ mod tests {
             read(0, 21, 2).as_slice(),
             &[0xFF, 0xFF, 0x00, 0x04, 0x02, 21, 0x02, 0xE2]
         );
+    }
+
+    #[test]
+    fn read_present_position_matches_feetech_reference() {
+        assert_eq!(
+            read(1, PRESENT_POSITION, 2).as_slice(),
+            &[0xFF, 0xFF, 0x01, 0x04, 0x02, 0x38, 0x02, 0xBE]
+        );
+    }
+
+    #[test]
+    fn position_is_big_endian() {
+        let status = Status {
+            id: 1,
+            error: 0,
+            data: Vec::from_slice(&[0x01, 0xF4]).unwrap(),
+        };
+
+        assert_eq!(position(&status), Some(500));
+    }
+
+    #[test]
+    fn position_needs_exactly_two_bytes() {
+        let status = Status {
+            id: 1,
+            error: 0,
+            data: Vec::from_slice(&[0x01]).unwrap(),
+        };
+
+        assert_eq!(position(&status), None);
     }
 
     #[test]

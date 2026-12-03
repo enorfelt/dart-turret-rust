@@ -1,0 +1,143 @@
+use std::collections::VecDeque;
+
+use turret_core::auto_aim::{AutoAim, AutoAimConfig, AutoAimStatus, PositionHistory, Step};
+use turret_core::config::GimbalConfig;
+use turret_core::remote::RemoteEvent;
+use turret_proto::{Message, Targets};
+
+use crate::ble::Remote;
+use crate::gimbal::Gimbal;
+
+const LINK_TIMEOUT_MS: u64 = 1_500;
+const SAMPLE_PERIOD_MS: u64 = 20;
+const RETRY_PERIOD_MS: u64 = 1_000;
+const TARGETS_WINDOW_MS: u64 = 1_000;
+
+pub struct Tracking {
+    auto_aim: AutoAim,
+    gimbal: GimbalConfig,
+    history: PositionHistory,
+    next_sample_ms: u64,
+    last_heard_ms: Option<u64>,
+    targets_at_ms: VecDeque<u64>,
+}
+
+impl Tracking {
+    pub fn new(auto_aim: AutoAimConfig, gimbal: GimbalConfig) -> Self {
+        Self {
+            auto_aim: AutoAim::new(auto_aim),
+            gimbal,
+            history: PositionHistory::new(),
+            next_sample_ms: 0,
+            last_heard_ms: None,
+            targets_at_ms: VecDeque::new(),
+        }
+    }
+
+    pub fn set(&mut self, on: bool, track: Option<u8>, now_ms: u64) {
+        self.auto_aim.set(on, track, now_ms);
+    }
+
+    pub fn turn_off(&mut self) {
+        self.auto_aim.turn_off();
+    }
+
+    pub fn status(&self) -> AutoAimStatus {
+        self.auto_aim.status()
+    }
+
+    pub fn link_up(&self, now_ms: u64) -> bool {
+        self.last_heard_ms
+            .is_some_and(|heard_ms| now_ms.saturating_sub(heard_ms) <= LINK_TIMEOUT_MS)
+    }
+
+    pub fn last_heard_ms(&self) -> Option<u64> {
+        self.last_heard_ms
+    }
+
+    pub fn targets_per_second(&mut self, now_ms: u64) -> usize {
+        self.forget_before(now_ms);
+        self.targets_at_ms.len()
+    }
+
+    pub fn on_message(
+        &mut self,
+        message: &Message,
+        heard_ms: u64,
+        gimbal: &Gimbal,
+        aimed: &mut Option<(u16, u16)>,
+        remote: &Remote,
+    ) {
+        self.last_heard_ms = Some(heard_ms);
+        if let Message::Targets(targets) = message {
+            self.targets_at_ms.push_back(heard_ms);
+            self.forget_before(heard_ms);
+            self.follow(targets, heard_ms, gimbal, aimed, remote);
+        }
+    }
+
+    pub fn update(&mut self, now_ms: u64, gimbal: &Gimbal, remote: &Remote) {
+        if !self.link_up(now_ms) {
+            self.history.clear();
+        } else if now_ms >= self.next_sample_ms {
+            match gimbal.present_position() {
+                Ok(position) => {
+                    self.history.push(now_ms, position);
+                    self.next_sample_ms = now_ms + SAMPLE_PERIOD_MS;
+                }
+                Err(error) => {
+                    log::warn!("gimbal position read failed: {error}");
+                    self.next_sample_ms = now_ms + RETRY_PERIOD_MS;
+                }
+            }
+        }
+        if let Some(track) = self.auto_aim.tick(now_ms) {
+            lost(track, remote);
+        }
+    }
+
+    fn follow(
+        &mut self,
+        targets: &Targets,
+        heard_ms: u64,
+        gimbal: &Gimbal,
+        aimed: &mut Option<(u16, u16)>,
+        remote: &Remote,
+    ) {
+        let captured_ms = heard_ms.saturating_sub(u64::from(targets.age_ms));
+        let Some(at_capture) = self.history.at(captured_ms) else {
+            return;
+        };
+        match self
+            .auto_aim
+            .on_targets(targets, at_capture, &self.gimbal, heard_ms)
+        {
+            Step::Hold => {}
+            Step::Move(step) => {
+                match gimbal.move_to(step.pan, step.tilt, step.pan_speed, step.tilt_speed) {
+                    Ok(position) => *aimed = Some(position),
+                    Err(error) => {
+                        log::warn!("auto-aim move failed: {error}");
+                        remote.event(RemoteEvent::MoveFailed);
+                    }
+                }
+            }
+            Step::Lost(track) => lost(track, remote),
+        }
+    }
+
+    fn forget_before(&mut self, now_ms: u64) {
+        while self
+            .targets_at_ms
+            .front()
+            .is_some_and(|&at_ms| now_ms.saturating_sub(at_ms) >= TARGETS_WINDOW_MS)
+        {
+            self.targets_at_ms.pop_front();
+        }
+    }
+}
+
+fn lost(track: u8, remote: &Remote) {
+    log::info!("target lost: #{track}");
+    remote.event(RemoteEvent::TargetLost { track });
+}

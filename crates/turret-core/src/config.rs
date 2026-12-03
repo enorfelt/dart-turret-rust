@@ -21,6 +21,11 @@ impl AxisLimits {
         let trimmed = i32::from(position) + i32::from(self.trim);
         trimmed.clamp(0, i32::from(SERVO_MAX)) as u16
     }
+
+    pub fn logical_position(&self, servo: u16) -> u16 {
+        let untrimmed = i32::from(servo) - i32::from(self.trim);
+        untrimmed.clamp(0, i32::from(SERVO_MAX)) as u16
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -138,6 +143,19 @@ mod tests {
             trim: -40,
         };
         assert_eq!(negative.servo_position(10), 0);
+    }
+
+    #[test]
+    fn logical_position_removes_the_trim() {
+        assert_eq!(PAN.logical_position(545), 512);
+        assert_eq!(PAN.logical_position(10), 0);
+    }
+
+    #[test]
+    fn logical_position_inverts_servo_position() {
+        for position in 0..=990 {
+            assert_eq!(PAN.logical_position(PAN.servo_position(position)), position);
+        }
     }
 
     #[test]

@@ -79,6 +79,15 @@ impl Gimbal {
         self.transact(&scs::ping(id))
     }
 
+    pub fn present_position(&self) -> Result<(u16, u16), ReplyError> {
+        let pan = self.read_position(self.config.pan_id)?;
+        let tilt = self.read_position(self.config.tilt_id)?;
+        Ok((
+            self.config.pan.logical_position(pan),
+            self.config.tilt.logical_position(tilt),
+        ))
+    }
+
     pub fn read_registers(&self, id: u8, address: u8, len: u8) -> Result<Status, ReplyError> {
         self.transact(&scs::read(id, address, len))
     }
@@ -95,6 +104,11 @@ impl Gimbal {
             }
         }
         Ok(())
+    }
+
+    fn read_position(&self, id: u8) -> Result<u16, ReplyError> {
+        let status = self.read_registers(id, scs::PRESENT_POSITION, 2)?;
+        scs::position(&status).ok_or(ReplyError::Corrupt(StatusError::BadLength))
     }
 
     fn transact(&self, request: &[u8]) -> Result<Status, ReplyError> {
