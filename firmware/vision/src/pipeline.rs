@@ -14,8 +14,8 @@ use vision_core::people::{People, PeopleError, Role, MAX_NAME};
 use vision_core::rect::Rect;
 use vision_core::schedule::next_to_recognize;
 use vision_core::stream::{
-    encode_header, frame_header_len, BoxKind, StreamBox, StreamHeader, FLAG_ENROLLING, FLAG_RECOGNITION,
-    MAX_STREAM_BOXES,
+    encode_header, frame_header_len, BoxKind, StreamBox, StreamHeader, FLAG_ENROLLING,
+    FLAG_RECOGNITION, MAX_STREAM_BOXES,
 };
 use vision_core::track::Tracker;
 
