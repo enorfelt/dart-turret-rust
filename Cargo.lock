@@ -151,6 +151,7 @@ name = "turret-core"
 version = "0.1.0"
 dependencies = [
  "heapless",
+ "turret-proto",
 ]
 
 [[package]]

@@ -1,0 +1,739 @@
+use crate::config::GimbalConfig;
+use turret_proto::{Person, Targets};
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AutoAimConfig {
+    pub pan_units_per_px: f32,
+    pub tilt_units_per_px: f32,
+    pub gain: f32,
+    pub dead_band_px: u16,
+    pub lost_after_ms: u64,
+    pub crowd_margin: f32,
+    pub max_size_jump: f32,
+    pub max_jump: f32,
+    pub min_speed: u16,
+    pub max_speed: u16,
+    pub chest_fraction: f32,
+    pub shoulder_ratio: f32,
+    pub default_interval_ms: u32,
+}
+
+impl AutoAimConfig {
+    pub const DEFAULT: Self = Self {
+        pan_units_per_px: 0.6,
+        tilt_units_per_px: 0.6,
+        gain: 0.8,
+        dead_band_px: 4,
+        lost_after_ms: 600,
+        crowd_margin: 0.25,
+        max_size_jump: 0.4,
+        max_jump: 0.5,
+        min_speed: 20,
+        max_speed: 1000,
+        chest_fraction: 0.3,
+        shoulder_ratio: 0.5,
+        default_interval_ms: 170,
+    };
+}
+
+impl Default for AutoAimConfig {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+const HISTORY_LEN: usize = 64;
+const HISTORY_TOLERANCE_MS: u64 = 50;
+const INTERVAL_WEIGHT: f32 = 0.3;
+const NO_TRACK: u8 = 0xFF;
+
+fn round(value: f32) -> i32 {
+    if value >= 0.0 {
+        (value + 0.5) as i32
+    } else {
+        -((-value + 0.5) as i32)
+    }
+}
+
+fn half_pixel(value: f32) -> f32 {
+    round(value * 2.0) as f32 / 2.0
+}
+
+fn abs(value: f32) -> f32 {
+    if value < 0.0 {
+        -value
+    } else {
+        value
+    }
+}
+
+// Snapped to half pixels so f32 noise (0.3 * 200 = 60.000004) does not leak into callers.
+pub fn aim_point(person: &Person, _width: u16, height: u16, config: &AutoAimConfig) -> (f32, f32) {
+    let top = f32::from(person.y);
+    let x = f32::from(person.x) + f32::from(person.w) / 2.0;
+    let chest = top + config.chest_fraction * f32::from(person.h);
+    let touches_bottom = u32::from(person.y) + u32::from(person.h) >= u32::from(height);
+    let y = if touches_bottom {
+        let shoulders = top + config.shoulder_ratio * f32::from(person.w);
+        if shoulders > chest {
+            shoulders
+        } else {
+            chest
+        }
+    } else {
+        chest
+    };
+    (half_pixel(x), half_pixel(y))
+}
+
+#[derive(Debug, Clone)]
+pub struct PositionHistory {
+    samples: [(u64, (u16, u16)); HISTORY_LEN],
+    next: usize,
+    len: usize,
+}
+
+impl PositionHistory {
+    pub const fn new() -> Self {
+        Self {
+            samples: [(0, (0, 0)); HISTORY_LEN],
+            next: 0,
+            len: 0,
+        }
+    }
+
+    pub fn push(&mut self, at_ms: u64, position: (u16, u16)) {
+        self.samples[self.next] = (at_ms, position);
+        self.next = (self.next + 1) % HISTORY_LEN;
+        self.len = (self.len + 1).min(HISTORY_LEN);
+    }
+
+    pub fn at(&self, at_ms: u64) -> Option<(u16, u16)> {
+        self.samples[..self.len]
+            .iter()
+            .map(|&(t, position)| (t.abs_diff(at_ms), position))
+            .filter(|&(distance, _)| distance <= HISTORY_TOLERANCE_MS)
+            .min_by_key(|&(distance, _)| distance)
+            .map(|(_, position)| position)
+    }
+
+    pub fn clear(&mut self) {
+        self.next = 0;
+        self.len = 0;
+    }
+}
+
+impl Default for PositionHistory {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Move {
+    pub pan: u16,
+    pub tilt: u16,
+    pub pan_speed: u16,
+    pub tilt_speed: u16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    Hold,
+    Move(Move),
+    Lost(u8),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AutoAimStatus {
+    pub on: bool,
+    pub selected: Option<u8>,
+    pub in_view: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct AutoAim {
+    config: AutoAimConfig,
+    on: bool,
+    selected: Option<u8>,
+    last_box: Option<Person>,
+    last_seen_ms: u64,
+    last_seq: Option<u16>,
+    last_message_ms: Option<u64>,
+    interval_ms: f32,
+    in_view: bool,
+}
+
+impl AutoAim {
+    pub fn new(config: AutoAimConfig) -> Self {
+        Self {
+            config,
+            on: false,
+            selected: None,
+            last_box: None,
+            last_seen_ms: 0,
+            last_seq: None,
+            last_message_ms: None,
+            interval_ms: config.default_interval_ms as f32,
+            in_view: false,
+        }
+    }
+
+    pub fn set(&mut self, on: bool, track: Option<u8>, now_ms: u64) {
+        if !on {
+            self.turn_off();
+            return;
+        }
+        self.on = true;
+        self.selected = track.filter(|&t| t != NO_TRACK);
+        self.last_box = None;
+        self.last_seen_ms = now_ms;
+        self.in_view = false;
+    }
+
+    pub fn turn_off(&mut self) {
+        self.on = false;
+        self.selected = None;
+        self.last_box = None;
+        self.in_view = false;
+    }
+
+    pub fn status(&self) -> AutoAimStatus {
+        AutoAimStatus {
+            on: self.on,
+            selected: self.selected,
+            in_view: self.on && self.selected.is_some() && self.in_view,
+        }
+    }
+
+    pub fn on_targets(
+        &mut self,
+        targets: &Targets,
+        at_capture: (u16, u16),
+        gimbal: &GimbalConfig,
+        now_ms: u64,
+    ) -> Step {
+        if let Some(last) = self.last_seq {
+            if (targets.seq.wrapping_sub(last) as i16) <= 0 {
+                return Step::Hold;
+            }
+        }
+        self.last_seq = Some(targets.seq);
+        self.update_interval(now_ms);
+
+        let Some(track) = self.selected.filter(|_| self.on) else {
+            self.in_view = false;
+            return Step::Hold;
+        };
+        let Some(selected) = targets.people.iter().find(|p| p.track == track) else {
+            self.in_view = false;
+            return Step::Hold;
+        };
+        self.in_view = true;
+        self.last_seen_ms = now_ms;
+
+        let previous = self.last_box.replace(*selected);
+        if self.is_ambiguous(selected, previous.as_ref(), targets) {
+            self.selected = None;
+            self.last_box = None;
+            self.in_view = false;
+            return Step::Lost(track);
+        }
+
+        let (aim_x, aim_y) = aim_point(selected, targets.width, targets.height, &self.config);
+        let error_x = aim_x - f32::from(targets.width) / 2.0;
+        let error_y = aim_y - f32::from(targets.height) / 2.0;
+        let dead_band = f32::from(self.config.dead_band_px);
+        if abs(error_x) <= dead_band && abs(error_y) <= dead_band {
+            return Step::Hold;
+        }
+
+        let (pan, pan_speed) = self.axis_move(
+            at_capture.0,
+            error_x * self.config.pan_units_per_px,
+            gimbal.pan.min,
+            gimbal.pan.max,
+        );
+        let (tilt, tilt_speed) = self.axis_move(
+            at_capture.1,
+            error_y * self.config.tilt_units_per_px,
+            gimbal.tilt.min,
+            gimbal.tilt.max,
+        );
+        Step::Move(Move {
+            pan,
+            tilt,
+            pan_speed,
+            tilt_speed,
+        })
+    }
+
+    pub fn tick(&mut self, now_ms: u64) -> Option<u8> {
+        let track = self.selected.filter(|_| self.on)?;
+        if now_ms.saturating_sub(self.last_seen_ms) > self.config.lost_after_ms {
+            self.selected = None;
+            self.last_box = None;
+            self.in_view = false;
+            return Some(track);
+        }
+        None
+    }
+
+    fn update_interval(&mut self, now_ms: u64) {
+        if let Some(previous) = self.last_message_ms {
+            let measured = now_ms.saturating_sub(previous) as f32;
+            self.interval_ms += INTERVAL_WEIGHT * (measured - self.interval_ms);
+        }
+        self.last_message_ms = Some(now_ms);
+    }
+
+    fn axis_move(&self, from: u16, delta_units: f32, min: u16, max: u16) -> (u16, u16) {
+        let target = round(f32::from(from) + self.config.gain * delta_units);
+        let target = target.clamp(i32::from(min), i32::from(max)) as u16;
+        let distance = u32::from(target.abs_diff(from));
+        let interval = (self.interval_ms as u32).max(1);
+        let speed = (distance * 1000 / interval).clamp(
+            u32::from(self.config.min_speed),
+            u32::from(self.config.max_speed),
+        );
+        (target, speed as u16)
+    }
+
+    fn is_ambiguous(
+        &self,
+        selected: &Person,
+        previous: Option<&Person>,
+        targets: &Targets,
+    ) -> bool {
+        let width = f32::from(selected.w);
+        let margin = self.config.crowd_margin * width;
+        let left = f32::from(selected.x) - margin;
+        let right = f32::from(selected.x) + width + margin;
+        let top = f32::from(selected.y) - margin;
+        let bottom = f32::from(selected.y) + f32::from(selected.h) + margin;
+        let crowded = targets.people.iter().any(|other| {
+            other.track != selected.track
+                && f32::from(other.x) <= right
+                && f32::from(other.x) + f32::from(other.w) >= left
+                && f32::from(other.y) <= bottom
+                && f32::from(other.y) + f32::from(other.h) >= top
+        });
+        if crowded {
+            return true;
+        }
+        let Some(previous) = previous else {
+            return false;
+        };
+        let previous_height = f32::from(previous.h);
+        let size_jump = abs(f32::from(selected.h) - previous_height) / previous_height;
+        let dx = (f32::from(selected.x) + width / 2.0)
+            - (f32::from(previous.x) + f32::from(previous.w) / 2.0);
+        let dy = (f32::from(selected.y) + f32::from(selected.h) / 2.0)
+            - (f32::from(previous.y) + f32::from(previous.h) / 2.0);
+        let limit = self.config.max_jump * f32::from(previous.w);
+        size_jump > self.config.max_size_jump || dx * dx + dy * dy > limit * limit
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::TurretConfig;
+    use heapless::Vec;
+
+    const CFG: AutoAimConfig = AutoAimConfig::DEFAULT;
+
+    fn person(track: u8, x: u16, y: u16, w: u16, h: u16) -> Person {
+        Person {
+            track,
+            score: 90,
+            x,
+            y,
+            w,
+            h,
+        }
+    }
+
+    fn frame(width: u16, height: u16, seq: u16, people: &[Person]) -> Targets {
+        Targets {
+            seq,
+            age_ms: 100,
+            width,
+            height,
+            people: Vec::from_slice(people).unwrap(),
+        }
+    }
+
+    fn targets(seq: u16, people: &[Person]) -> Targets {
+        frame(320, 240, seq, people)
+    }
+
+    fn gimbal() -> GimbalConfig {
+        TurretConfig::default().gimbal
+    }
+
+    fn following() -> AutoAim {
+        let mut aim = AutoAim::new(CFG);
+        aim.set(true, Some(1), 0);
+        aim
+    }
+
+    fn at_chest(x: u16, y: u16) -> Person {
+        person(1, x - 30, y - 30, 60, 100)
+    }
+
+    #[test]
+    fn chest_of_full_body() {
+        assert_eq!(
+            aim_point(&person(1, 100, 20, 60, 200), 320, 240, &CFG),
+            (130.0, 80.0)
+        );
+    }
+
+    #[test]
+    fn chest_of_body_cut_at_bottom_uses_width() {
+        assert_eq!(
+            aim_point(&person(1, 80, 30, 160, 210), 320, 240, &CFG),
+            (160.0, 110.0)
+        );
+    }
+
+    #[test]
+    fn chest_never_above_fraction_of_cut_box() {
+        assert_eq!(
+            aim_point(&person(1, 100, 100, 80, 140), 320, 240, &CFG),
+            (140.0, 142.0)
+        );
+    }
+
+    #[test]
+    fn chest_of_box_touching_top() {
+        assert_eq!(
+            aim_point(&person(1, 100, 0, 60, 200), 320, 240, &CFG),
+            (130.0, 60.0)
+        );
+    }
+
+    #[test]
+    fn chest_of_box_touching_both_edges() {
+        assert_eq!(
+            aim_point(&person(1, 85, 0, 150, 240), 320, 240, &CFG),
+            (160.0, 75.0)
+        );
+    }
+
+    #[test]
+    fn history_returns_nearest_sample() {
+        let mut history = PositionHistory::new();
+        history.push(0, (500, 450));
+        history.push(20, (510, 450));
+        assert_eq!(history.at(14), Some((510, 450)));
+        assert_eq!(history.at(6), Some((500, 450)));
+    }
+
+    #[test]
+    fn history_is_none_when_too_old_or_empty() {
+        let mut history = PositionHistory::new();
+        assert_eq!(history.at(0), None);
+        history.push(1000, (500, 450));
+        history.push(1020, (510, 450));
+        assert_eq!(history.at(500), None);
+        assert_eq!(history.at(1100), None);
+        history.clear();
+        assert_eq!(history.at(1000), None);
+    }
+
+    #[test]
+    fn history_keeps_the_last_64() {
+        let mut history = PositionHistory::new();
+        for i in 0..100u64 {
+            history.push(i * 20, (i as u16, 0));
+        }
+        assert_eq!(history.at(0), None);
+        assert_eq!(history.at(99 * 20), Some((99, 0)));
+        assert_eq!(history.at(36 * 20), Some((36, 0)));
+    }
+
+    #[test]
+    fn off_holds() {
+        let mut aim = following();
+        aim.set(false, None, 0);
+        let step = aim.on_targets(
+            &targets(1, &[at_chest(200, 120)]),
+            (500, 450),
+            &gimbal(),
+            100,
+        );
+        assert_eq!(step, Step::Hold);
+    }
+
+    #[test]
+    fn centred_person_holds() {
+        let mut aim = following();
+        let step = aim.on_targets(
+            &targets(1, &[at_chest(163, 117)]),
+            (500, 450),
+            &gimbal(),
+            100,
+        );
+        assert_eq!(step, Step::Hold);
+    }
+
+    #[test]
+    fn person_right_of_centre_raises_pan() {
+        let mut aim = following();
+        let step = aim.on_targets(
+            &targets(1, &[at_chest(200, 120)]),
+            (500, 450),
+            &gimbal(),
+            100,
+        );
+        match step {
+            Step::Move(m) => {
+                assert_eq!((m.pan, m.tilt), (519, 450));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn person_below_centre_raises_tilt() {
+        let mut aim = following();
+        let step = aim.on_targets(
+            &targets(1, &[at_chest(160, 160)]),
+            (500, 450),
+            &gimbal(),
+            100,
+        );
+        match step {
+            Step::Move(m) => assert_eq!((m.pan, m.tilt), (500, 469)),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn move_is_clamped_to_gimbal_limits() {
+        let mut aim = following();
+        let step = aim.on_targets(
+            &targets(1, &[at_chest(160, 220)]),
+            (500, 598),
+            &gimbal(),
+            100,
+        );
+        match step {
+            Step::Move(m) => assert_eq!(m.tilt, 600),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn speed_covers_the_move_in_one_interval() {
+        let mut aim = following();
+        let step = aim.on_targets(
+            &targets(1, &[at_chest(200, 120)]),
+            (500, 450),
+            &gimbal(),
+            100,
+        );
+        match step {
+            Step::Move(m) => assert_eq!((m.pan_speed, m.tilt_speed), (111, 20)),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn interval_follows_the_message_rate() {
+        let mut aim = following();
+        let people = [at_chest(200, 120)];
+        aim.on_targets(&targets(1, &people), (500, 450), &gimbal(), 100);
+        let mut speed = 0;
+        for i in 0..40u16 {
+            let step = aim.on_targets(
+                &targets(2 + i, &people),
+                (500, 450),
+                &gimbal(),
+                200 + u64::from(i) * 100,
+            );
+            if let Step::Move(m) = step {
+                speed = m.pan_speed;
+            }
+        }
+        assert!((185..=195).contains(&speed), "{speed}");
+    }
+
+    #[test]
+    fn uses_the_frame_size_not_320x240() {
+        let mut aim = following();
+        let p = person(1, 330, 180, 60, 200);
+        let step = aim.on_targets(&frame(640, 480, 1, &[p]), (500, 450), &gimbal(), 100);
+        match step {
+            Step::Move(m) => assert_eq!((m.pan, m.tilt), (519, 450)),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn stale_or_duplicate_seq_holds() {
+        let mut aim = following();
+        let people = [at_chest(200, 120)];
+        let first = aim.on_targets(&targets(5, &people), (500, 450), &gimbal(), 100);
+        assert!(matches!(first, Step::Move(_)));
+        assert_eq!(
+            aim.on_targets(&targets(5, &people), (500, 450), &gimbal(), 200),
+            Step::Hold
+        );
+        assert_eq!(
+            aim.on_targets(&targets(4, &people), (500, 450), &gimbal(), 300),
+            Step::Hold
+        );
+    }
+
+    #[test]
+    fn seq_wrap_counts_as_newer() {
+        let mut aim = following();
+        let people = [at_chest(200, 120)];
+        aim.on_targets(&targets(65535, &people), (500, 450), &gimbal(), 100);
+        let step = aim.on_targets(&targets(0, &people), (500, 450), &gimbal(), 200);
+        assert!(matches!(step, Step::Move(_)));
+    }
+
+    #[test]
+    fn overlapping_person_drops_selection() {
+        let mut aim = following();
+        let people = [person(1, 100, 20, 60, 200), person(2, 140, 20, 60, 200)];
+        let step = aim.on_targets(&targets(1, &people), (500, 450), &gimbal(), 100);
+        assert_eq!(step, Step::Lost(1));
+        let status = aim.status();
+        assert_eq!(status.selected, None);
+        assert!(status.on);
+    }
+
+    #[test]
+    fn nearby_person_drops_selection() {
+        let mut aim = following();
+        let people = [person(1, 100, 20, 60, 200), person(2, 170, 20, 60, 200)];
+        let step = aim.on_targets(&targets(1, &people), (500, 450), &gimbal(), 100);
+        assert_eq!(step, Step::Lost(1));
+    }
+
+    #[test]
+    fn people_apart_keep_selection() {
+        let mut aim = following();
+        let people = [person(1, 100, 20, 60, 200), person(2, 260, 20, 60, 200)];
+        let step = aim.on_targets(&targets(1, &people), (500, 450), &gimbal(), 100);
+        assert!(!matches!(step, Step::Lost(_)));
+        assert_eq!(aim.status().selected, Some(1));
+    }
+
+    #[test]
+    fn size_jump_drops_selection() {
+        let mut aim = following();
+        aim.on_targets(
+            &targets(1, &[person(1, 100, 20, 60, 200)]),
+            (500, 450),
+            &gimbal(),
+            100,
+        );
+        let step = aim.on_targets(
+            &targets(2, &[person(1, 100, 20, 60, 290)]),
+            (500, 450),
+            &gimbal(),
+            200,
+        );
+        assert_eq!(step, Step::Lost(1));
+    }
+
+    #[test]
+    fn position_jump_drops_selection() {
+        let mut aim = following();
+        aim.on_targets(
+            &targets(1, &[person(1, 100, 20, 60, 200)]),
+            (500, 450),
+            &gimbal(),
+            100,
+        );
+        let step = aim.on_targets(
+            &targets(2, &[person(1, 140, 20, 60, 200)]),
+            (500, 450),
+            &gimbal(),
+            200,
+        );
+        assert_eq!(step, Step::Lost(1));
+    }
+
+    #[test]
+    fn moderate_motion_keeps_selection() {
+        let mut aim = following();
+        aim.on_targets(
+            &targets(1, &[person(1, 100, 20, 60, 200)]),
+            (500, 450),
+            &gimbal(),
+            100,
+        );
+        let step = aim.on_targets(
+            &targets(2, &[person(1, 115, 20, 60, 220)]),
+            (500, 450),
+            &gimbal(),
+            200,
+        );
+        assert!(!matches!(step, Step::Lost(_)));
+    }
+
+    #[test]
+    fn missing_track_times_out() {
+        let mut aim = following();
+        let other = [person(2, 100, 20, 60, 200)];
+        assert_eq!(
+            aim.on_targets(&targets(1, &other), (500, 450), &gimbal(), 100),
+            Step::Hold
+        );
+        assert_eq!(
+            aim.on_targets(&targets(2, &other), (500, 450), &gimbal(), 300),
+            Step::Hold
+        );
+        assert!(!aim.status().in_view);
+        assert_eq!(aim.tick(599), None);
+        assert_eq!(aim.tick(601), Some(1));
+        assert_eq!(aim.tick(700), None);
+        assert!(aim.status().on);
+        assert_eq!(aim.status().selected, None);
+    }
+
+    #[test]
+    fn no_targets_at_all_times_out() {
+        let mut aim = following();
+        assert_eq!(aim.tick(601), Some(1));
+    }
+
+    #[test]
+    fn in_view_follows_the_latest_targets() {
+        let mut aim = following();
+        aim.on_targets(
+            &targets(1, &[at_chest(200, 120)]),
+            (500, 450),
+            &gimbal(),
+            100,
+        );
+        assert!(aim.status().in_view);
+    }
+
+    #[test]
+    fn turn_off_clears_everything() {
+        let mut aim = following();
+        aim.on_targets(
+            &targets(1, &[at_chest(200, 120)]),
+            (500, 450),
+            &gimbal(),
+            100,
+        );
+        aim.turn_off();
+        assert_eq!(
+            aim.status(),
+            AutoAimStatus {
+                on: false,
+                selected: None,
+                in_view: false
+            }
+        );
+    }
+}

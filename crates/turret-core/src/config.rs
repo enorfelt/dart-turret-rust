@@ -1,3 +1,4 @@
+use crate::auto_aim::AutoAimConfig;
 use crate::battery::Battery;
 use crate::fire::FireTiming;
 use crate::pulse::PulseRange;
@@ -37,7 +38,7 @@ pub struct PusherConfig {
     pub extended_us: u16,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TurretConfig {
     pub pwm_frequency_hz: u32,
     pub esc: PulseRange,
@@ -46,6 +47,7 @@ pub struct TurretConfig {
     pub fire: FireTiming,
     pub battery: Battery,
     pub arm_switch_settle_ms: u64,
+    pub auto_aim: AutoAimConfig,
 }
 
 impl TurretConfig {
@@ -93,6 +95,7 @@ impl Default for TurretConfig {
                 absent_pack_mv: 5_000,
             },
             arm_switch_settle_ms: 50,
+            auto_aim: AutoAimConfig::DEFAULT,
         }
     }
 }

@@ -7,3 +7,4 @@ license.workspace = true
 
 [dependencies]
 heapless = "0.8"
+turret-proto = { path = "../turret-proto" }
