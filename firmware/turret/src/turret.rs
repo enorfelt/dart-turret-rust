@@ -89,7 +89,9 @@ impl Turret {
                 log::warn!("arm switch off, disarmed");
             }
 
-            state.tracking.sample(now_ms, &gimbal);
+            state
+                .tracking
+                .sample(now_ms, &gimbal, &mut state.gimbal, &remote);
             while let Ok(input) = inputs.try_recv() {
                 match input {
                     Input::Command(command) => {
@@ -113,13 +115,7 @@ impl Turret {
                     }
                     Input::Vision { message, at } => {
                         let heard_ms = at.saturating_duration_since(boot).as_millis() as u64;
-                        state.tracking.on_message(
-                            &message,
-                            heard_ms,
-                            &gimbal,
-                            &mut state.gimbal,
-                            &remote,
-                        );
+                        state.tracking.on_message(&message, heard_ms, &remote);
                     }
                 }
             }

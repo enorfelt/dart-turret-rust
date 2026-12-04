@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 
-use turret_core::auto_aim::{AutoAim, AutoAimConfig, AutoAimStatus, PositionHistory, Step};
+use turret_core::auto_aim::{AutoAim, AutoAimConfig, AutoAimStatus, PositionHistory};
 use turret_core::remote::RemoteEvent;
 use turret_proto::{Message, Targets};
 
@@ -8,7 +8,6 @@ use crate::ble::Remote;
 use crate::gimbal::Gimbal;
 
 const LINK_TIMEOUT_MS: u64 = 1_500;
-const SAMPLE_PERIOD_MS: u64 = 20;
 const RETRY_PERIOD_MS: u64 = 1_000;
 const FAILURES_BEFORE_RETRY_PERIOD: u32 = 3;
 const FAILURE_LOG_PERIOD_MS: u64 = 1_000;
@@ -17,6 +16,7 @@ const TARGETS_WINDOW_MS: u64 = 1_000;
 pub struct Tracking {
     auto_aim: AutoAim,
     history: PositionHistory,
+    sample_period_ms: u64,
     next_sample_ms: u64,
     failed_reads: u32,
     next_failure_log_ms: u64,
@@ -29,6 +29,7 @@ impl Tracking {
         Self {
             auto_aim: AutoAim::new(config),
             history: PositionHistory::new(),
+            sample_period_ms: u64::from(config.follow_period_ms),
             next_sample_ms: 0,
             failed_reads: 0,
             next_failure_log_ms: 0,
@@ -63,23 +64,22 @@ impl Tracking {
         self.targets_at_ms.len()
     }
 
-    pub fn on_message(
-        &mut self,
-        message: &Message,
-        heard_ms: u64,
-        gimbal: &Gimbal,
-        aimed: &mut Option<(u16, u16)>,
-        remote: &Remote,
-    ) {
+    pub fn on_message(&mut self, message: &Message, heard_ms: u64, remote: &Remote) {
         self.last_heard_ms = Some(heard_ms);
         if let Message::Targets(targets) = message {
             self.targets_at_ms.push_back(heard_ms);
             self.forget_before(heard_ms);
-            self.follow(targets, heard_ms, gimbal, aimed, remote);
+            self.measure(targets, heard_ms, remote);
         }
     }
 
-    pub fn sample(&mut self, now_ms: u64, gimbal: &Gimbal) {
+    pub fn sample(
+        &mut self,
+        now_ms: u64,
+        gimbal: &Gimbal,
+        aimed: &mut Option<(u16, u16)>,
+        remote: &Remote,
+    ) {
         if !self.link_up(now_ms) {
             self.history.clear();
             return;
@@ -91,7 +91,8 @@ impl Tracking {
             Ok(position) => {
                 self.history.push(now_ms, position);
                 self.failed_reads = 0;
-                self.next_sample_ms = now_ms + SAMPLE_PERIOD_MS;
+                self.next_sample_ms = now_ms + self.sample_period_ms;
+                self.follow(now_ms, position, gimbal, aimed, remote);
             }
             Err(error) => {
                 self.failed_reads = self.failed_reads.saturating_add(1);
@@ -103,7 +104,7 @@ impl Tracking {
                     + if self.failed_reads >= FAILURES_BEFORE_RETRY_PERIOD {
                         RETRY_PERIOD_MS
                     } else {
-                        SAMPLE_PERIOD_MS
+                        self.sample_period_ms
                     };
             }
         }
@@ -115,31 +116,31 @@ impl Tracking {
         }
     }
 
+    fn measure(&mut self, targets: &Targets, heard_ms: u64, remote: &Remote) {
+        let captured_ms = heard_ms.saturating_sub(u64::from(targets.age_ms));
+        let at_capture = self.history.at(captured_ms);
+        if let Some(track) = self.auto_aim.on_targets(targets, at_capture, heard_ms) {
+            lost(track, remote);
+        }
+    }
+
     fn follow(
         &mut self,
-        targets: &Targets,
-        heard_ms: u64,
+        now_ms: u64,
+        present: (u16, u16),
         gimbal: &Gimbal,
         aimed: &mut Option<(u16, u16)>,
         remote: &Remote,
     ) {
-        let captured_ms = heard_ms.saturating_sub(u64::from(targets.age_ms));
-        let at_capture = self.history.at(captured_ms);
-        match self
-            .auto_aim
-            .on_targets(targets, at_capture, gimbal.config(), heard_ms)
-        {
-            Step::Hold => {}
-            Step::Move(step) => {
-                match gimbal.move_to(step.pan, step.tilt, step.pan_speed, step.tilt_speed) {
-                    Ok(position) => *aimed = Some(position),
-                    Err(error) => {
-                        log::warn!("auto-aim move failed: {error}");
-                        remote.event(RemoteEvent::MoveFailed);
-                    }
-                }
+        let Some(step) = self.auto_aim.follow(now_ms, present, gimbal.config()) else {
+            return;
+        };
+        match gimbal.move_to(step.pan, step.tilt, step.pan_speed, step.tilt_speed) {
+            Ok(position) => *aimed = Some(position),
+            Err(error) => {
+                log::warn!("auto-aim move failed: {error}");
+                remote.event(RemoteEvent::MoveFailed);
             }
-            Step::Lost(track) => lost(track, remote),
         }
     }
 
