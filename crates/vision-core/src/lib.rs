@@ -6,6 +6,7 @@ pub mod config;
 pub mod enroll;
 pub mod gallery;
 pub mod identity;
+pub mod luma;
 pub mod people;
 pub mod rect;
 pub mod schedule;
