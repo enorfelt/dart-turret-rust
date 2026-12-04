@@ -361,10 +361,8 @@ impl AutoAim {
         let config = self.config;
         let width_px = f32::from(width);
         match &mut self.estimate {
-            Some(estimate)
-                if captured_ms >= estimate.captured_ms
-                    && captured_ms - estimate.captured_ms <= config.lost_after_ms =>
-            {
+            Some(estimate) if captured_ms < estimate.captured_ms => {}
+            Some(estimate) if captured_ms - estimate.captured_ms <= config.lost_after_ms => {
                 let seconds = (captured_ms - estimate.captured_ms) as f32 / 1000.0;
                 estimate.pan.update(pan, seconds, &config);
                 estimate.tilt.update(tilt, seconds, &config);
@@ -1013,6 +1011,53 @@ mod tests {
             "{moved_at:?}"
         );
         assert!(last_move < last_capture + 1000, "{moved_at:?}");
+    }
+
+    fn walked(aim: &mut AutoAim) -> u64 {
+        let mut now = 0;
+        for i in 0..10u16 {
+            now = 100 + u64::from(i) * 170;
+            aim.on_targets(
+                &targets(1 + i, &[at_chest(130 + i * 10, 120)]),
+                Some((500, 450)),
+                now,
+            );
+        }
+        now
+    }
+
+    fn stale(seq: u16, x: u16) -> Targets {
+        let mut message = targets(seq, &[at_chest(x, 120)]);
+        message.age_ms = 300;
+        message
+    }
+
+    #[test]
+    fn older_capture_does_not_reset_the_estimate() {
+        let mut aim = following();
+        let mut twin = following();
+        let now = walked(&mut aim);
+        walked(&mut twin);
+        let lost = aim.on_targets(&stale(11, 180), Some((500, 450)), now + 20);
+        assert_eq!(lost, None);
+        assert_eq!(aim.estimate, twin.estimate);
+    }
+
+    #[test]
+    fn older_capture_still_counts_for_the_jump_check() {
+        let mut aim = following();
+        let now = walked(&mut aim);
+        let lost = aim.on_targets(&stale(11, 120), Some((500, 450)), now + 20);
+        assert_eq!(lost, Some(1));
+    }
+
+    #[test]
+    fn older_capture_keeps_the_person_in_view() {
+        let mut aim = following();
+        let now = walked(&mut aim);
+        aim.on_targets(&stale(11, 200), Some((500, 450)), now + 20);
+        assert!(aim.status().in_view);
+        assert_eq!(aim.tick(now + 20 + CFG.lost_after_ms - 1), None);
     }
 
     #[test]
