@@ -34,6 +34,7 @@ pub struct Targets {
 pub enum Message {
     Heartbeat { node: NodeId, uptime_ms: u64 },
     Targets(Targets),
+    Follow { track: Option<u8> },
 }
 
 const fn hex_digit(byte: u8) -> u8 {
@@ -95,6 +96,26 @@ mod tests {
         let encoded = encode(&message, &mut buffer).unwrap();
 
         assert_eq!(decode(encoded).unwrap(), message);
+    }
+
+    #[test]
+    fn follow_round_trips_and_keeps_existing_tags() {
+        for track in [Some(3), None] {
+            let mut buffer = [0u8; MAX_MESSAGE_SIZE];
+            let bytes = encode(&Message::Follow { track }, &mut buffer).unwrap();
+            assert_eq!(decode(bytes).unwrap(), Message::Follow { track });
+        }
+        let mut buffer = [0u8; MAX_MESSAGE_SIZE];
+        let heartbeat = Message::Heartbeat {
+            node: NodeId::Turret,
+            uptime_ms: 1,
+        };
+        assert_eq!(encode(&heartbeat, &mut buffer).unwrap()[0], 0);
+        let mut buffer = [0u8; MAX_MESSAGE_SIZE];
+        assert_eq!(
+            encode(&Message::Follow { track: None }, &mut buffer).unwrap()[0],
+            2
+        );
     }
 
     #[test]

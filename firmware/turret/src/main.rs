@@ -9,7 +9,8 @@ mod link;
 mod tracking;
 mod turret;
 
-use std::sync::mpsc;
+use std::sync::atomic::AtomicU8;
+use std::sync::{mpsc, Arc};
 
 use esp_idf_svc::hal::gpio::{PinDriver, Pull};
 use esp_idf_svc::hal::peripherals::Peripherals;
@@ -70,7 +71,14 @@ fn main() -> anyhow::Result<()> {
     let (inputs, received) = mpsc::channel();
     let (wifi_modem, bluetooth_modem) = peripherals.modem.split();
     let remote = ble::start(bluetooth_modem, inputs.clone(), PASSKEY)?;
-    if let Err(error) = link::start(wifi_modem, inputs.clone(), VISION_MAC, DART_LINK_KEY) {
+    let selected = Arc::new(AtomicU8::new(u8::MAX));
+    if let Err(error) = link::start(
+        wifi_modem,
+        inputs.clone(),
+        selected.clone(),
+        VISION_MAC,
+        DART_LINK_KEY,
+    ) {
         log::error!("vision link failed, continuing without it: {error:#}");
     }
     console::start(inputs)?;
@@ -83,6 +91,7 @@ fn main() -> anyhow::Result<()> {
         battery,
         remote,
         config,
+        selected,
     }
     .run(received)
 }

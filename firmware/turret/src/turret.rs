@@ -1,4 +1,6 @@
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::Receiver;
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -56,6 +58,7 @@ pub struct Turret {
     pub battery: BatteryMonitor,
     pub remote: Remote,
     pub config: TurretConfig,
+    pub selected: Arc<AtomicU8>,
 }
 
 impl Turret {
@@ -68,6 +71,7 @@ impl Turret {
             mut battery,
             remote,
             config,
+            selected,
         } = self;
         let boot = Instant::now();
         let mut fire = FireControl::new(config.fire);
@@ -120,6 +124,9 @@ impl Turret {
                 }
             }
             state.tracking.tick(now_ms, &remote);
+            let auto_aim = state.tracking.status();
+            let follow = auto_aim.selected.filter(|_| auto_aim.on);
+            selected.store(follow.unwrap_or(u8::MAX), Ordering::Relaxed);
 
             let phase_before = fire.phase();
             if let Some(blocked_us) = light_gate.take_blocked_us() {

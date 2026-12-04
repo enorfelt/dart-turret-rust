@@ -100,8 +100,8 @@ ESP-NOW with `turret-proto` messages encoded by postcard. That needs no cable th
 
 - Unicast on Wi-Fi channel 1, the same channel as the vision softAP. Each node registers the other as an encrypted peer by MAC, using `DART_LINK_KEY` (32 hex digits, the same on both nodes) as the local master key. The turret takes the vision node's MAC from `VISION_MAC` and the vision node takes the turret's from `TURRET_MAC` (`aa:bb:cc:dd:ee:ff`). All three are build-time variables parsed by `turret_proto::parse_key` and `parse_mac`, so a bad value fails the build.
 - A message is at most `MAX_MESSAGE_SIZE` (250) bytes, one ESP-NOW frame.
-- Messages: `Heartbeat { node, uptime_ms }`, and `Targets { seq, age_ms, width, height, people }` from the vision node: the tracked people in one frame of `width` x `height` pixels, at most `MAX_PEOPLE` (8), each with `track`, `score`, and a box `x`, `y`, `w`, `h`. `age_ms` is the time since the frame was captured.
-- Nothing received over the link can arm, fire or move the gimbal directly; the turret only uses `Targets` for auto-aim.
+- Messages: `Heartbeat { node, uptime_ms }`, and `Targets { seq, age_ms, width, height, people }` from the vision node: the tracked people in one frame of `width` x `height` pixels, at most `MAX_PEOPLE` (8), each with `track`, `score`, and a box `x`, `y`, `w`, `h`. `age_ms` is the time since the frame was captured. `Follow { track }` from the turret: the track auto-aim follows, none when auto-aim is off or has no selection, sent at once when it changes and repeated every 500 ms. It only tells the vision node whom to track quickly.
+- Nothing received over the link can arm, fire or move the gimbal directly; the turret only uses `Targets` for auto-aim, and `Follow` only steers the vision node's tracking.
 
 ### Video stream to the phone
 

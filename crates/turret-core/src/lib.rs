@@ -6,6 +6,7 @@ pub mod battery;
 pub mod command;
 pub mod config;
 pub mod fire;
+pub mod follow;
 pub mod line;
 pub mod pulse;
 pub mod remote;
