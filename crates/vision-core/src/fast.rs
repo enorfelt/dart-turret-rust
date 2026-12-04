@@ -7,6 +7,33 @@ use crate::rect::Rect;
 
 const HISTORY_LEN: usize = 16;
 const DISTINCT_PX: i32 = 3;
+const SAME_FRAME_US: i64 = 5_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReportedTrack {
+    pub id: u8,
+    pub rect: Rect,
+    pub detected: bool,
+    pub score: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    Off,
+    Waiting,
+    Anchored,
+    Corrected { dx: i16, dy: i16 },
+    Kept,
+    Dropped,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum State {
+    #[default]
+    Off,
+    Waiting(u8),
+    Following(u8),
+}
 
 #[derive(Debug, Clone)]
 struct Anchor {
@@ -23,6 +50,8 @@ struct Anchor {
 
 #[derive(Debug, Default)]
 pub struct FastTracker {
+    selected: Option<u8>,
+    score: u8,
     anchor: Option<Anchor>,
     history: Deque<(i64, Rect), HISTORY_LEN>,
 }
@@ -30,6 +59,88 @@ pub struct FastTracker {
 impl FastTracker {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn select(&mut self, track: Option<u8>) {
+        if track != self.selected {
+            self.selected = track;
+            self.unanchor();
+        }
+    }
+
+    pub fn state(&self) -> State {
+        match (&self.anchor, self.selected) {
+            (Some(anchor), _) => State::Following(anchor.track),
+            (None, Some(track)) => State::Waiting(track),
+            (None, None) => State::Off,
+        }
+    }
+
+    pub fn score(&self) -> u8 {
+        self.score
+    }
+
+    pub fn on_detection(
+        &mut self,
+        tracks: &[ReportedTrack],
+        frame: &Luma,
+        captured_us: i64,
+        config: &VisionConfig,
+    ) -> Outcome {
+        let Some(selected) = self.selected else {
+            return Outcome::Off;
+        };
+        let Some(reported) = tracks.iter().find(|track| track.id == selected) else {
+            self.unanchor();
+            return Outcome::Waiting;
+        };
+        if !reported.detected {
+            return if self.anchor.is_some() {
+                Outcome::Kept
+            } else {
+                Outcome::Waiting
+            };
+        }
+        self.score = reported.score;
+        let at_frame = self
+            .history
+            .iter()
+            .filter(|(t, _)| (t - captured_us).abs() <= SAME_FRAME_US)
+            .min_by_key(|(t, _)| (t - captured_us).abs())
+            .map(|&(_, rect)| rect);
+        let (Some(anchor), Some(ours)) = (&self.anchor, at_frame) else {
+            return if self.anchor(selected, reported.rect, frame, captured_us, config) {
+                Outcome::Anchored
+            } else {
+                Outcome::Waiting
+            };
+        };
+        let (dx, dy) = (
+            centre(reported.rect).0 - centre(ours).0,
+            centre(reported.rect).1 - centre(ours).1,
+        );
+        let limit = config.fast_max_correction * reported.rect.width() as f32;
+        if ((dx * dx + dy * dy) as f32) > limit * limit {
+            self.unanchor();
+            return Outcome::Dropped;
+        }
+        let moved = (
+            centre(anchor.rect).0 - centre(ours).0,
+            centre(anchor.rect).1 - centre(ours).1,
+        );
+        if !self.retake(reported.rect, moved, frame, config) {
+            self.unanchor();
+            return Outcome::Waiting;
+        }
+        for (at, rect) in self.history.iter_mut() {
+            if *at >= captured_us - SAME_FRAME_US {
+                *rect = shifted(*rect, dx, dy);
+            }
+        }
+        Outcome::Corrected {
+            dx: dx as i16,
+            dy: dy as i16,
+        }
     }
 
     pub fn following(&self) -> Option<u8> {
@@ -49,13 +160,9 @@ impl FastTracker {
         let Some((position, size)) = template_region(rect, frame, config) else {
             return false;
         };
-        let template = (0..i32::from(size.1))
-            .flat_map(|y| (0..i32::from(size.0)).map(move |x| (x, y)))
-            .map(|(x, y)| pixel(frame, position.0 + x, position.1 + y))
-            .collect();
         self.anchor = Some(Anchor {
             track,
-            template,
+            template: take_template(frame, position, size),
             size,
             position,
             step: (0, 0),
@@ -98,12 +205,54 @@ impl FastTracker {
         Some(rect)
     }
 
+    fn unanchor(&mut self) {
+        self.anchor = None;
+        self.history.clear();
+    }
+
+    fn retake(
+        &mut self,
+        detected: Rect,
+        moved: (i32, i32),
+        frame: &Luma,
+        config: &VisionConfig,
+    ) -> bool {
+        let Some(anchor) = self.anchor.as_mut() else {
+            return false;
+        };
+        let Some((position, size)) = template_region(detected, frame, config) else {
+            return false;
+        };
+        anchor.template = take_template(frame, position, size);
+        anchor.size = size;
+        anchor.position = (
+            (position.0 + moved.0 / 2).clamp(0, i32::from(frame.width - size.0)),
+            (position.1 + moved.1 / 2).clamp(0, i32::from(frame.height - size.1)),
+        );
+        anchor.rect = shifted(detected, moved.0, moved.1);
+        true
+    }
+
     fn remember(&mut self, captured_us: i64, rect: Rect) {
         if self.history.is_full() {
             self.history.pop_front();
         }
         let _ = self.history.push_back((captured_us, rect));
     }
+}
+
+fn take_template(frame: &Luma, position: (i32, i32), size: (u16, u16)) -> Vec<u8> {
+    (0..i32::from(size.1))
+        .flat_map(|y| (0..i32::from(size.0)).map(move |x| (x, y)))
+        .map(|(x, y)| pixel(frame, position.0 + x, position.1 + y))
+        .collect()
+}
+
+fn centre(rect: Rect) -> (i32, i32) {
+    (
+        (i32::from(rect.x0) + i32::from(rect.x1)) / 2,
+        (i32::from(rect.y0) + i32::from(rect.y1)) / 2,
+    )
 }
 
 fn scale(step: i32, gap_us: i64, step_us: i64) -> i32 {
@@ -336,5 +485,182 @@ mod tests {
         let anchor = tracker.anchor.as_ref().unwrap();
         let bottom_full = (anchor.position.1 + i32::from(anchor.size.1)) * 2;
         assert!(bottom_full <= 176, "template reaches row {bottom_full}");
+    }
+
+    fn report(id: u8, rect: Rect, detected: bool) -> ReportedTrack {
+        ReportedTrack {
+            id,
+            rect,
+            detected,
+            score: 77,
+        }
+    }
+
+    fn walking(frames: i32) -> (FastTracker, alloc::vec::Vec<Luma>) {
+        let mut tracker = FastTracker::new();
+        tracker.select(Some(3));
+        let mut scenes = vec![scene(160, 120, 128, &[(40, 50, 1)])];
+        let outcome = tracker.on_detection(
+            &[report(3, person_box_around(40, 50), true)],
+            &scenes[0],
+            0,
+            &config(),
+        );
+        assert_eq!(outcome, Outcome::Anchored);
+        for i in 1..=frames {
+            scenes.push(scene(160, 120, 128, &[(40 + 3 * i, 50, 1)]));
+            tracker
+                .track(&scenes[i as usize], i64::from(i) * FRAME_US, &config())
+                .unwrap();
+        }
+        (tracker, scenes)
+    }
+
+    #[test]
+    fn off_without_a_selection() {
+        let mut tracker = FastTracker::new();
+        let frame = scene(160, 120, 128, &[(40, 50, 1)]);
+        let outcome = tracker.on_detection(
+            &[report(3, person_box_around(40, 50), true)],
+            &frame,
+            0,
+            &config(),
+        );
+        assert_eq!(outcome, Outcome::Off);
+        assert_eq!(tracker.state(), State::Off);
+    }
+
+    #[test]
+    fn waits_until_the_selected_track_is_detected() {
+        let mut tracker = FastTracker::new();
+        tracker.select(Some(3));
+        let frame = scene(160, 120, 128, &[(40, 50, 1)]);
+        let outcome = tracker.on_detection(
+            &[report(2, person_box_around(40, 50), true)],
+            &frame,
+            0,
+            &config(),
+        );
+        assert_eq!(outcome, Outcome::Waiting);
+        assert_eq!(tracker.track(&frame, FRAME_US, &config()), None);
+    }
+
+    #[test]
+    fn anchors_on_first_detection_of_the_selection() {
+        let (tracker, _) = walking(0);
+        assert_eq!(tracker.state(), State::Following(3));
+        assert_eq!(tracker.score(), 77);
+    }
+
+    #[test]
+    fn missed_detection_keeps_following() {
+        let (mut tracker, scenes) = walking(2);
+        let outcome = tracker.on_detection(
+            &[report(3, person_box_around(40, 50), false)],
+            &scenes[2],
+            2 * FRAME_US,
+            &config(),
+        );
+        assert_eq!(outcome, Outcome::Kept);
+        let frame = scene(160, 120, 128, &[(49, 50, 1)]);
+        assert!(tracker.track(&frame, 3 * FRAME_US, &config()).is_some());
+    }
+
+    #[test]
+    fn detection_corrects_drift_at_its_own_frame() {
+        let (mut tracker, scenes) = walking(4);
+        let (mut twin, _) = walking(4);
+        let at_t2 = tracker
+            .history
+            .iter()
+            .find(|(t, _)| *t == 2 * FRAME_US)
+            .unwrap()
+            .1;
+        let outcome = tracker.on_detection(
+            &[report(3, shifted(at_t2, 4, 0), true)],
+            &scenes[2],
+            2 * FRAME_US,
+            &config(),
+        );
+        assert_eq!(outcome, Outcome::Corrected { dx: 4, dy: 0 });
+        let frame = scene(160, 120, 128, &[(55, 50, 1)]);
+        let corrected = tracker.track(&frame, 5 * FRAME_US, &config()).unwrap();
+        let plain = twin.track(&frame, 5 * FRAME_US, &config()).unwrap();
+        assert!(
+            (corrected.x0 - plain.x0 - 4).abs() <= 1,
+            "{corrected:?} vs {plain:?}"
+        );
+    }
+
+    #[test]
+    fn second_detection_does_not_apply_the_same_correction_twice() {
+        let (mut tracker, scenes) = walking(4);
+        let ring = |tracker: &FastTracker, t: i64| {
+            tracker.history.iter().find(|(at, _)| *at == t).unwrap().1
+        };
+        let (at_t2, at_t3) = (ring(&tracker, 2 * FRAME_US), ring(&tracker, 3 * FRAME_US));
+        tracker.on_detection(
+            &[report(3, shifted(at_t2, 4, 0), true)],
+            &scenes[2],
+            2 * FRAME_US,
+            &config(),
+        );
+        let outcome = tracker.on_detection(
+            &[report(3, shifted(at_t3, 4, 0), true)],
+            &scenes[3],
+            3 * FRAME_US,
+            &config(),
+        );
+        assert_eq!(outcome, Outcome::Corrected { dx: 0, dy: 0 });
+    }
+
+    #[test]
+    fn large_disagreement_drops_the_anchor() {
+        let (mut tracker, scenes) = walking(4);
+        let far = shifted(person_box_around(46, 50), 60, 0);
+        let outcome =
+            tracker.on_detection(&[report(3, far, true)], &scenes[2], 2 * FRAME_US, &config());
+        assert_eq!(outcome, Outcome::Dropped);
+        assert_eq!(tracker.state(), State::Waiting(3));
+    }
+
+    #[test]
+    fn detection_older_than_the_history_reanchors() {
+        let (mut tracker, scenes) = walking(2);
+        let detected = person_box_around(40, 50);
+        let outcome = tracker.on_detection(
+            &[report(3, detected, true)],
+            &scenes[0],
+            -100_000,
+            &config(),
+        );
+        assert_eq!(outcome, Outcome::Anchored);
+        assert_eq!(tracker.anchor.as_ref().unwrap().rect, detected);
+    }
+
+    #[test]
+    fn track_dropped_by_the_iou_tracker_drops_the_anchor() {
+        let (mut tracker, scenes) = walking(2);
+        let outcome = tracker.on_detection(&[], &scenes[2], 2 * FRAME_US, &config());
+        assert_eq!(outcome, Outcome::Waiting);
+        assert_eq!(tracker.following(), None);
+    }
+
+    #[test]
+    fn changing_the_selection_drops_the_anchor() {
+        let (mut tracker, _) = walking(1);
+        tracker.select(Some(4));
+        assert_eq!(tracker.state(), State::Waiting(4));
+        tracker.select(None);
+        assert_eq!(tracker.state(), State::Off);
+    }
+
+    #[test]
+    fn fresh_tracker_waits_for_a_detection_after_select() {
+        let mut tracker = FastTracker::new();
+        tracker.select(Some(3));
+        let frame = scene(160, 120, 128, &[(40, 50, 1)]);
+        assert_eq!(tracker.track(&frame, FRAME_US, &config()), None);
+        assert_eq!(tracker.state(), State::Waiting(3));
     }
 }
