@@ -5,35 +5,38 @@ use vision_core::stream::{StreamBox, MAX_STREAM_BOXES};
 use crate::face::Image;
 
 pub struct Slot<T> {
-    value: Mutex<Option<T>>,
+    state: Mutex<(Option<T>, bool)>,
     filled: Condvar,
 }
 
 impl<T> Slot<T> {
     pub fn new() -> Self {
         Self {
-            value: Mutex::new(None),
+            state: Mutex::new((None, false)),
             filled: Condvar::new(),
         }
     }
 
     pub fn put(&self, value: T) -> Option<T> {
-        let replaced = self.value.lock().unwrap().replace(value);
+        let replaced = self.state.lock().unwrap().0.replace(value);
         self.filled.notify_one();
         replaced
     }
 
     pub fn take(&self) -> T {
-        let guard = self.value.lock().unwrap();
+        let mut guard = self.state.lock().unwrap();
+        guard.1 = true;
         let mut guard = self
             .filled
-            .wait_while(guard, |value| value.is_none())
+            .wait_while(guard, |(value, _)| value.is_none())
             .unwrap();
-        guard.take().expect("slot is filled")
+        guard.1 = false;
+        guard.0.take().expect("slot is filled")
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.value.lock().unwrap().is_none()
+    pub fn wants(&self) -> bool {
+        let guard = self.state.lock().unwrap();
+        guard.1 && guard.0.is_none()
     }
 }
 

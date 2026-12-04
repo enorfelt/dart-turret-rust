@@ -6,6 +6,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use esp_idf_svc::hal::cpu::Core;
+use esp_idf_svc::hal::delay::FreeRtos;
 use esp_idf_svc::hal::task::thread::{MallocCap, ThreadSpawnConfiguration};
 use turret_proto::{Person, MAX_PEOPLE};
 use vision_core::config::VisionConfig;
@@ -56,6 +57,7 @@ pub struct PersonSummary {
 pub struct Stats {
     pub fps: f32,
     pub camera_fps: f32,
+    pub frame_age_ms: u32,
     pub aim_hz: f32,
     pub match_us: u32,
     pub fast_state: State,
@@ -261,7 +263,7 @@ impl Grabber {
             self.luma
                 .fill_half_from_rgb565be(frame.pixels(), width, height);
             let mut handed_over = false;
-            if frames.detect.is_empty() {
+            if frames.detect.wants() {
                 if let Some(mut image) = frames.pool.get() {
                     image.copy_from(&frame);
                     if let Some(replaced) = frames.detect.put(image) {
@@ -437,6 +439,8 @@ impl Pipeline {
                 log::warn!("vision frame: {error:#}");
                 thread::sleep(Duration::from_millis(100));
             }
+            // Lets core 1's idle task run, which feeds the task watchdog.
+            FreeRtos::delay_ms(1);
         }
     }
 
@@ -494,6 +498,8 @@ impl Pipeline {
         let waiting = Instant::now();
         let image = self.frames.detect.take();
         let waited = waiting.elapsed();
+        let age_us = unsafe { esp_idf_svc::sys::esp_timer_get_time() } - image.captured_us();
+        self.shared.stats.lock().unwrap().frame_age_ms = (age_us / 1000).max(0) as u32;
         let result = self.process(&image, Instant::now(), waited);
         self.hand_over(image);
         result
