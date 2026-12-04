@@ -1,17 +1,18 @@
 use std::ffi::CStr;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use esp_idf_svc::hal::cpu::Core;
 use esp_idf_svc::hal::task::thread::{MallocCap, ThreadSpawnConfiguration};
-use esp_idf_svc::sys::esp_timer_get_time;
-use turret_proto::{Message, Person, Targets, MAX_PEOPLE};
+use turret_proto::{Person, MAX_PEOPLE};
 use vision_core::config::VisionConfig;
 use vision_core::enroll::{EnrollError, Enrollment, Step, Target};
+use vision_core::fast::{FastTracker, Outcome, ReportedTrack, State};
 use vision_core::gallery::best_matches;
+use vision_core::luma::Luma;
 use vision_core::people::{People, PeopleError, Role, MAX_NAME};
 use vision_core::rect::Rect;
 use vision_core::schedule::next_to_recognize;
@@ -55,6 +56,10 @@ pub struct PersonSummary {
 pub struct Stats {
     pub fps: f32,
     pub camera_fps: f32,
+    pub aim_hz: f32,
+    pub match_us: u32,
+    pub fast_state: State,
+    pub last_correction: Option<(i16, i16)>,
     pub capture_ms: u32,
     pub encode_ms: u32,
     pub detect_ms: u32,
@@ -141,6 +146,9 @@ pub fn start(
         viewers: AtomicUsize::new(0),
     });
     let frames = Arc::new(Frames::new());
+    let (report_sender, reports) = mpsc::channel();
+    let camera_link = vision.link.clone();
+    let config = vision.config;
 
     let (worker, worker_frames) = (shared.clone(), frames.clone());
     spawn(
@@ -149,7 +157,7 @@ pub fn start(
         VISION_PRIORITY,
         STACK_SIZE,
         false,
-        move || Pipeline::new(vision, worker, worker_frames).run(requests),
+        move || Pipeline::new(vision, worker, worker_frames, report_sender).run(requests),
     )?;
     let (encoder, encoder_frames) = (shared.clone(), frames.clone());
     spawn(
@@ -167,7 +175,20 @@ pub fn start(
         CAMERA_PRIORITY,
         CAMERA_STACK_SIZE,
         true,
-        move || run_camera(camera, &grabber, &frames),
+        move || {
+            Grabber {
+                camera,
+                link: camera_link,
+                reports,
+                config,
+                tracker: FastTracker::new(),
+                luma: Luma::default(),
+                detecting: Vec::new(),
+                last_frame: None,
+                last_sent: None,
+            }
+            .run(&grabber, &frames)
+        },
     )?;
     Ok(shared)
 }
@@ -208,25 +229,121 @@ fn average(previous: f32, rate: f32) -> f32 {
     }
 }
 
-fn run_camera(mut camera: Camera, shared: &Shared, frames: &Frames) {
-    let mut last: Option<Instant> = None;
-    loop {
-        let Some(frame) = camera.capture() else {
-            log::warn!("vision frame: no camera frame");
-            thread::sleep(Duration::from_millis(100));
-            continue;
-        };
-        if frames.detect.is_empty() {
-            if let Some(mut image) = frames.pool.get() {
-                image.copy_from(&frame);
-                if let Some(replaced) = frames.detect.put(image) {
-                    frames.pool.give(replaced);
+pub struct DetectionReport {
+    captured_us: i64,
+    tracks: heapless::Vec<ReportedTrack, MAX_TRACKS>,
+}
+
+const DETECTING_FRAMES: usize = 3;
+
+struct Grabber {
+    camera: Camera,
+    link: Option<Link>,
+    reports: Receiver<DetectionReport>,
+    config: VisionConfig,
+    tracker: FastTracker,
+    luma: Luma,
+    detecting: Vec<(i64, Luma)>,
+    last_frame: Option<Instant>,
+    last_sent: Option<Instant>,
+}
+
+impl Grabber {
+    fn run(mut self, shared: &Shared, frames: &Frames) {
+        loop {
+            let Some(frame) = self.camera.capture() else {
+                log::warn!("vision frame: no camera frame");
+                thread::sleep(Duration::from_millis(100));
+                continue;
+            };
+            let (width, height) = (frame.width(), frame.height());
+            let captured_us = frame.timestamp_us();
+            self.luma
+                .fill_half_from_rgb565be(frame.pixels(), width, height);
+            let mut handed_over = false;
+            if frames.detect.is_empty() {
+                if let Some(mut image) = frames.pool.get() {
+                    image.copy_from(&frame);
+                    if let Some(replaced) = frames.detect.put(image) {
+                        frames.pool.give(replaced);
+                    }
+                    handed_over = true;
                 }
             }
+            drop(frame);
+            if handed_over {
+                self.remember_detecting(captured_us);
+            }
+            self.tracker
+                .select(self.link.as_ref().and_then(Link::follow));
+            self.apply_reports(shared);
+            self.follow(captured_us, width, height, shared);
+            self.count_frame(shared);
         }
-        drop(frame);
-        if let Some(last) = last.replace(Instant::now()) {
-            let rate = 1000.0 / (last.elapsed().as_millis().max(1) as f32);
+    }
+
+    fn remember_detecting(&mut self, captured_us: i64) {
+        let mut luma = if self.detecting.len() == DETECTING_FRAMES {
+            self.detecting.remove(0).1
+        } else {
+            Luma::default()
+        };
+        luma.clone_from(&self.luma);
+        self.detecting.push((captured_us, luma));
+    }
+
+    fn apply_reports(&mut self, shared: &Shared) {
+        while let Ok(report) = self.reports.try_recv() {
+            let Some((_, frame)) = self
+                .detecting
+                .iter()
+                .find(|(captured_us, _)| *captured_us == report.captured_us)
+            else {
+                continue;
+            };
+            let outcome =
+                self.tracker
+                    .on_detection(&report.tracks, frame, report.captured_us, &self.config);
+            if let Outcome::Corrected { dx, dy } = outcome {
+                shared.stats.lock().unwrap().last_correction = Some((dx, dy));
+            }
+        }
+    }
+
+    fn follow(&mut self, captured_us: i64, width: u16, height: u16, shared: &Shared) {
+        let mut stats = shared.stats.lock().unwrap();
+        stats.fast_state = self.tracker.state();
+        let (Some(link), Some(track)) = (&self.link, self.tracker.following()) else {
+            stats.aim_hz = 0.0;
+            return;
+        };
+        drop(stats);
+        let start = Instant::now();
+        let found = self.tracker.track(&self.luma, captured_us, &self.config);
+        let match_us = start.elapsed().as_micros() as u32;
+        let mut stats = shared.stats.lock().unwrap();
+        stats.match_us = match_us;
+        stats.fast_state = self.tracker.state();
+        let Some(rect) = found else {
+            return;
+        };
+        let now = Instant::now();
+        if let Some(last) = self.last_sent.replace(now) {
+            let rate = 1000.0 / (now.duration_since(last).as_millis().max(1) as f32);
+            stats.aim_hz = average(stats.aim_hz, rate);
+        }
+        drop(stats);
+        let people =
+            heapless::Vec::from_iter([person(track, self.tracker.score(), rect, width, height)]);
+        if let Err(error) = link.send_targets(people, width, height, captured_us) {
+            log::warn!("sending tracked target: {error:#}");
+        }
+    }
+
+    fn count_frame(&mut self, shared: &Shared) {
+        let now = Instant::now();
+        if let Some(last) = self.last_frame.replace(now) {
+            let rate = 1000.0 / (now.duration_since(last).as_millis().max(1) as f32);
             let mut stats = shared.stats.lock().unwrap();
             stats.camera_fps = average(stats.camera_fps, rate);
         }
@@ -275,11 +392,16 @@ struct Pipeline {
     frames: Arc<Frames>,
     last_detected: Option<Instant>,
     boot: Instant,
-    targets_seq: u16,
+    reports: Sender<DetectionReport>,
 }
 
 impl Pipeline {
-    fn new(vision: Vision, shared: Arc<Shared>, frames: Arc<Frames>) -> Self {
+    fn new(
+        vision: Vision,
+        shared: Arc<Shared>,
+        frames: Arc<Frames>,
+        reports: Sender<DetectionReport>,
+    ) -> Self {
         let embedding = match &vision.faces {
             Some(faces) => vec![0.0; faces.embedder.len()],
             None => Vec::new(),
@@ -294,7 +416,7 @@ impl Pipeline {
             frames,
             last_detected: None,
             boot: Instant::now(),
-            targets_seq: 0,
+            reports,
         }
     }
 
@@ -422,6 +544,7 @@ impl Pipeline {
         self.person_scores = people.iter().map(|person| percent(person.score)).collect();
         let detected = start.elapsed();
         self.send_targets(image);
+        self.report(image);
         (people.len(), detected)
     }
 
@@ -445,18 +568,32 @@ impl Pipeline {
             })
             .take(MAX_PEOPLE)
             .collect();
-        self.targets_seq = self.targets_seq.wrapping_add(1);
-        let age_us = unsafe { esp_timer_get_time() } - image.captured_us();
-        let targets = Targets {
-            seq: self.targets_seq,
-            age_ms: (age_us / 1000).clamp(0, i64::from(u16::MAX)) as u16,
-            width: image.width(),
-            height: image.height(),
-            people,
-        };
-        if let Err(error) = link.send(&Message::Targets(targets)) {
+        if let Err(error) =
+            link.send_targets(people, image.width(), image.height(), image.captured_us())
+        {
             log::warn!("sending targets: {error:#}");
         }
+    }
+
+    fn report(&self, image: &Image) {
+        let tracks = self
+            .tracker
+            .tracks()
+            .iter()
+            .map(|track| ReportedTrack {
+                id: track.id,
+                rect: track.rect,
+                detected: track.detection.is_some(),
+                score: track
+                    .detection
+                    .and_then(|d| self.person_scores.get(d).copied())
+                    .unwrap_or(0),
+            })
+            .collect();
+        let _ = self.reports.send(DetectionReport {
+            captured_us: image.captured_us(),
+            tracks,
+        });
     }
 
     fn recognize(

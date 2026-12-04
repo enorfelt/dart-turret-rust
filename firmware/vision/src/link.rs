@@ -1,11 +1,13 @@
-use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicU32, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
 use esp_idf_svc::espnow::{EspNow, PeerInfo};
 use esp_idf_svc::sys::{esp, esp_timer_get_time, esp_wifi_get_mac, wifi_interface_t_WIFI_IF_AP};
-use turret_proto::{decode, encode, Message, NodeId, MAX_MESSAGE_SIZE};
+use turret_proto::{
+    decode, encode, Message, NodeId, Person, Targets, MAX_MESSAGE_SIZE, MAX_PEOPLE,
+};
 
 use crate::task;
 use crate::wifi;
@@ -22,6 +24,7 @@ pub struct Link {
     turret_heard_ms: Arc<AtomicU32>,
     follow_track: Arc<AtomicU8>,
     follow_heard_ms: Arc<AtomicU32>,
+    targets_seq: Arc<AtomicU16>,
 }
 
 pub fn start(peer: [u8; 6], key: [u8; 16]) -> anyhow::Result<Link> {
@@ -73,6 +76,7 @@ pub fn start(peer: [u8; 6], key: [u8; 16]) -> anyhow::Result<Link> {
         turret_heard_ms,
         follow_track,
         follow_heard_ms,
+        targets_seq: Arc::new(AtomicU16::new(0)),
     };
     let heartbeat = link.clone();
     task::spawn_with_psram_stack(c"heartbeat", 4 * 1024, move || loop {
@@ -94,6 +98,27 @@ impl Link {
             .map_err(|error| anyhow::anyhow!("encoding link message: {error}"))?;
         self.espnow.send(self.peer, bytes)?;
         Ok(())
+    }
+
+    pub fn send_targets(
+        &self,
+        people: heapless::Vec<Person, MAX_PEOPLE>,
+        width: u16,
+        height: u16,
+        captured_us: i64,
+    ) -> anyhow::Result<()> {
+        let seq = self
+            .targets_seq
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_add(1);
+        let age_us = unsafe { esp_timer_get_time() } - captured_us;
+        self.send(&Message::Targets(Targets {
+            seq,
+            age_ms: (age_us / 1000).clamp(0, i64::from(u16::MAX)) as u16,
+            width,
+            height,
+            people,
+        }))
     }
 
     pub fn follow(&self) -> Option<u8> {

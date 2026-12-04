@@ -1,5 +1,6 @@
 use std::io::{Read, Write};
 use std::sync::Arc;
+use vision_core::fast::State;
 
 use esp_idf_svc::sys::{
     esp, esp_get_free_heap_size, heap_caps_get_free_size, uart_driver_install, uart_port_t,
@@ -74,6 +75,20 @@ fn run(line: &str, shared: &Shared, link: Option<&Link>) {
                 stats.detections,
                 stats.tracks,
                 shared.viewers()
+            );
+            println!(
+                "aim {:.1} Hz, match {} us, {}, last correction {}",
+                stats.aim_hz,
+                stats.match_us,
+                match stats.fast_state {
+                    State::Off => "off".to_string(),
+                    State::Waiting(track) => format!("waiting for #{track}"),
+                    State::Following(track) => format!("following #{track}"),
+                },
+                match stats.last_correction {
+                    Some((dx, dy)) => format!("{dx},{dy} px"),
+                    None => "none".to_string(),
+                }
             );
             println!(
                 "camera brightness {} of 255, last JPEG {} B",
