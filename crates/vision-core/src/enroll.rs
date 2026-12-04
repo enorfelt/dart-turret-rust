@@ -98,6 +98,7 @@ mod tests {
         recheck_ms: 1_000,
         enroll_samples: 2,
         enroll_timeout_ms: 5_000,
+        ..VisionConfig::DEFAULT
     };
 
     fn new_person() -> Enrollment {

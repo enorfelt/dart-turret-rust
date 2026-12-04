@@ -110,6 +110,7 @@ mod tests {
         recheck_ms: 1_000,
         enroll_samples: 3,
         enroll_timeout_ms: 10_000,
+        ..VisionConfig::DEFAULT
     };
 
     fn ids(tracker: &Tracker) -> alloc::vec::Vec<(u8, Option<usize>)> {

@@ -1,0 +1,340 @@
+use alloc::vec::Vec;
+use heapless::Deque;
+
+use crate::config::VisionConfig;
+use crate::luma::Luma;
+use crate::rect::Rect;
+
+const HISTORY_LEN: usize = 16;
+const DISTINCT_PX: i32 = 3;
+
+#[derive(Debug, Clone)]
+struct Anchor {
+    track: u8,
+    template: Vec<u8>,
+    size: (u16, u16),
+    position: (i32, i32),
+    step: (i32, i32),
+    step_us: i64,
+    rect: Rect,
+    captured_us: i64,
+    misses: u8,
+}
+
+#[derive(Debug, Default)]
+pub struct FastTracker {
+    anchor: Option<Anchor>,
+    history: Deque<(i64, Rect), HISTORY_LEN>,
+}
+
+impl FastTracker {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn following(&self) -> Option<u8> {
+        self.anchor.as_ref().map(|anchor| anchor.track)
+    }
+
+    pub fn anchor(
+        &mut self,
+        track: u8,
+        rect: Rect,
+        frame: &Luma,
+        captured_us: i64,
+        config: &VisionConfig,
+    ) -> bool {
+        self.anchor = None;
+        self.history.clear();
+        let Some((position, size)) = template_region(rect, frame, config) else {
+            return false;
+        };
+        let template = (0..i32::from(size.1))
+            .flat_map(|y| (0..i32::from(size.0)).map(move |x| (x, y)))
+            .map(|(x, y)| pixel(frame, position.0 + x, position.1 + y))
+            .collect();
+        self.anchor = Some(Anchor {
+            track,
+            template,
+            size,
+            position,
+            step: (0, 0),
+            step_us: 0,
+            rect,
+            captured_us,
+            misses: 0,
+        });
+        self.remember(captured_us, rect);
+        true
+    }
+
+    pub fn track(&mut self, frame: &Luma, captured_us: i64, config: &VisionConfig) -> Option<Rect> {
+        let anchor = self.anchor.as_mut()?;
+        let gap_us = captured_us - anchor.captured_us;
+        let predicted = if anchor.step_us > 0 {
+            (
+                anchor.position.0 + scale(anchor.step.0, gap_us, anchor.step_us),
+                anchor.position.1 + scale(anchor.step.1, gap_us, anchor.step_us),
+            )
+        } else {
+            anchor.position
+        };
+        let Some(found) = search(frame, anchor, predicted, config) else {
+            anchor.misses += 1;
+            if anchor.misses >= config.fast_max_misses {
+                self.anchor = None;
+            }
+            return None;
+        };
+        let step = (found.0 - anchor.position.0, found.1 - anchor.position.1);
+        anchor.rect = shifted(anchor.rect, step.0 * 2, step.1 * 2);
+        anchor.position = found;
+        anchor.step = step;
+        anchor.step_us = gap_us;
+        anchor.captured_us = captured_us;
+        anchor.misses = 0;
+        let rect = anchor.rect;
+        self.remember(captured_us, rect);
+        Some(rect)
+    }
+
+    fn remember(&mut self, captured_us: i64, rect: Rect) {
+        if self.history.is_full() {
+            self.history.pop_front();
+        }
+        let _ = self.history.push_back((captured_us, rect));
+    }
+}
+
+fn scale(step: i32, gap_us: i64, step_us: i64) -> i32 {
+    (i64::from(step) * gap_us / step_us) as i32
+}
+
+fn shifted(rect: Rect, dx: i32, dy: i32) -> Rect {
+    let add = |value: i16, delta: i32| (i32::from(value) + delta).clamp(-32_768, 32_767) as i16;
+    Rect::new(
+        add(rect.x0, dx),
+        add(rect.y0, dy),
+        add(rect.x1, dx),
+        add(rect.y1, dy),
+    )
+}
+
+fn pixel(frame: &Luma, x: i32, y: i32) -> u8 {
+    frame.pixels[y as usize * usize::from(frame.width) + x as usize]
+}
+
+fn template_region(
+    rect: Rect,
+    frame: &Luma,
+    config: &VisionConfig,
+) -> Option<((i32, i32), (u16, u16))> {
+    let (w, h) = (rect.width(), rect.height());
+    let (full_w, full_h) = (i32::from(frame.width) * 2, i32::from(frame.height) * 2);
+    let bottom = (config.view_bottom_fraction * full_h as f32) as i32;
+    let x_start = (i32::from(rect.x0) + w / 4).max(0);
+    let x_end = (i32::from(rect.x1) - w / 4).min(full_w);
+    let y_start = (i32::from(rect.y0) + h * 25 / 100).max(0);
+    let y_end = (i32::from(rect.y0) + h * 60 / 100).min(bottom).min(full_h);
+    let (mut x, mut y) = (x_start / 2, y_start / 2);
+    let (mut tw, mut th) = (x_end / 2 - x, y_end / 2 - y);
+    let max = i32::from(config.fast_template_max_px);
+    if tw > max {
+        x += (tw - max) / 2;
+        tw = max;
+    }
+    if th > max {
+        y += (th - max) / 2;
+        th = max;
+    }
+    let min = i32::from(config.fast_template_min_px);
+    if tw < min || th < min {
+        return None;
+    }
+    Some(((x, y), (tw as u16, th as u16)))
+}
+
+fn sad(frame: &Luma, anchor: &Anchor, x: i32, y: i32) -> u32 {
+    let (tw, th) = (usize::from(anchor.size.0), usize::from(anchor.size.1));
+    let width = usize::from(frame.width);
+    let mut sum = 0u32;
+    for row in 0..th {
+        let start = (y as usize + row) * width + x as usize;
+        let image = &frame.pixels[start..start + tw];
+        let template = &anchor.template[row * tw..(row + 1) * tw];
+        sum += image
+            .iter()
+            .zip(template)
+            .map(|(&a, &b)| u32::from(a.abs_diff(b)))
+            .sum::<u32>();
+    }
+    sum
+}
+
+fn search(
+    frame: &Luma,
+    anchor: &Anchor,
+    predicted: (i32, i32),
+    config: &VisionConfig,
+) -> Option<(i32, i32)> {
+    let max_x = i32::from(frame.width) - i32::from(anchor.size.0);
+    let max_y = i32::from(frame.height) - i32::from(anchor.size.1);
+    let radius = i32::from(config.fast_search_px);
+    let mut scores = Vec::new();
+    for y in (predicted.1 - radius).max(0)..=(predicted.1 + radius).min(max_y) {
+        for x in (predicted.0 - radius).max(0)..=(predicted.0 + radius).min(max_x) {
+            scores.push((sad(frame, anchor, x, y), (x, y)));
+        }
+    }
+    let &(best, at) = scores.iter().min_by_key(|(score, _)| *score)?;
+    let second = scores
+        .iter()
+        .filter(|(_, (x, y))| (x - at.0).abs() > DISTINCT_PX || (y - at.1).abs() > DISTINCT_PX)
+        .map(|(score, _)| *score)
+        .min()?;
+    let area = u32::from(anchor.size.0) * u32::from(anchor.size.1);
+    let close_enough = best <= u32::from(config.fast_max_mad) * area;
+    let distinct = (best as f32) < config.fast_distinct_ratio * second as f32;
+    (close_enough && distinct).then_some(at)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec;
+
+    const PATCH: i32 = 12;
+    const FRAME_US: i64 = 33_000;
+
+    fn config() -> VisionConfig {
+        VisionConfig::DEFAULT
+    }
+
+    fn texture(seed: u32, x: i32, y: i32) -> u8 {
+        let mut n = seed
+            .wrapping_mul(747_796_405)
+            .wrapping_add((x as u32).wrapping_mul(2_891_336_453))
+            .wrapping_add((y as u32).wrapping_mul(1_181_783_497));
+        n ^= n >> 15;
+        n = n.wrapping_mul(2_246_822_519);
+        n ^= n >> 13;
+        (40 + n % 181) as u8
+    }
+
+    fn scene(width: u16, height: u16, background: u8, patches: &[(i32, i32, u32)]) -> Luma {
+        let mut pixels = vec![background; usize::from(width) * usize::from(height)];
+        for &(px, py, seed) in patches {
+            for y in py.max(0)..(py + PATCH).min(i32::from(height)) {
+                for x in px.max(0)..(px + PATCH).min(i32::from(width)) {
+                    pixels[y as usize * usize::from(width) + x as usize] =
+                        texture(seed, x - px, y - py);
+                }
+            }
+        }
+        Luma {
+            width,
+            height,
+            pixels,
+        }
+    }
+
+    fn person_box_around(px: i32, py: i32) -> Rect {
+        let (x0, y0) = (2 * px - 12, 2 * py - 17);
+        Rect::new(x0 as i16, y0 as i16, (x0 + 48) as i16, (y0 + 69) as i16)
+    }
+
+    fn anchored_at(px: i32, py: i32, patches: &[(i32, i32, u32)]) -> FastTracker {
+        let mut tracker = FastTracker::new();
+        let frame = scene(160, 120, 128, patches);
+        assert!(tracker.anchor(3, person_box_around(px, py), &frame, 0, &config()));
+        tracker
+    }
+
+    #[test]
+    fn follows_a_textured_patch_moving_right() {
+        let mut tracker = anchored_at(40, 50, &[(40, 50, 1)]);
+        let start = person_box_around(40, 50);
+        for i in 1..=8 {
+            let frame = scene(160, 120, 128, &[(40 + 3 * i, 50, 1)]);
+            let rect = tracker
+                .track(&frame, i64::from(i) * FRAME_US, &config())
+                .unwrap_or_else(|| panic!("lost at frame {i}"));
+            let expected = i32::from(start.x0) + 6 * i;
+            assert!(
+                (i32::from(rect.x0) - expected).abs() <= 2,
+                "frame {i}: {rect:?}"
+            );
+            assert_eq!(rect.y0, start.y0);
+        }
+        assert_eq!(tracker.following(), Some(3));
+    }
+
+    #[test]
+    fn rejects_a_flat_wall() {
+        let mut tracker = anchored_at(40, 50, &[]);
+        let frame = scene(160, 120, 128, &[]);
+        for i in 1..=i64::from(config().fast_max_misses) {
+            assert_eq!(tracker.track(&frame, i * FRAME_US, &config()), None);
+        }
+        assert_eq!(tracker.following(), None);
+    }
+
+    #[test]
+    fn identical_copy_nearby_is_not_followed() {
+        let mut tracker = anchored_at(40, 50, &[(40, 50, 1)]);
+        let frame = scene(160, 120, 128, &[(40, 50, 1), (40 + PATCH, 50, 1)]);
+        assert_eq!(tracker.track(&frame, FRAME_US, &config()), None);
+    }
+
+    #[test]
+    fn different_patch_nearby_does_not_steal_the_track() {
+        let mut tracker = anchored_at(40, 50, &[(40, 50, 1)]);
+        let start = person_box_around(40, 50);
+        let frame = scene(160, 120, 128, &[(40, 50, 1), (40 + PATCH, 50, 2)]);
+        let rect = tracker.track(&frame, FRAME_US, &config()).unwrap();
+        assert!((rect.x0 - start.x0).abs() <= 2, "{rect:?}");
+    }
+
+    #[test]
+    fn occlusion_unanchors_after_misses() {
+        let mut tracker = anchored_at(40, 50, &[(40, 50, 1)]);
+        let frame = scene(160, 120, 128, &[]);
+        for i in 1..=i64::from(config().fast_max_misses) {
+            assert_eq!(tracker.track(&frame, i * FRAME_US, &config()), None);
+        }
+        assert_eq!(tracker.following(), None);
+    }
+
+    #[test]
+    fn tiny_box_does_not_anchor() {
+        let mut tracker = FastTracker::new();
+        let frame = scene(160, 120, 128, &[(40, 50, 1)]);
+        assert!(!tracker.anchor(3, Rect::new(80, 100, 96, 130), &frame, 0, &config()));
+        assert_eq!(tracker.following(), None);
+    }
+
+    #[test]
+    fn patch_leaving_the_frame_stops_without_panicking() {
+        let mut tracker = anchored_at(120, 50, &[(120, 50, 1)]);
+        for i in 1..=30 {
+            let frame = scene(160, 120, 128, &[(120 + 6 * i, 50, 1)]);
+            tracker.track(&frame, i64::from(i) * FRAME_US, &config());
+        }
+        assert_eq!(tracker.following(), None);
+    }
+
+    #[test]
+    fn template_stays_above_the_barrel_line() {
+        let mut tracker = FastTracker::new();
+        let frame = scene(
+            160,
+            120,
+            128,
+            &[(40, 50, 1), (40, 62, 2), (40, 74, 3), (40, 86, 4)],
+        );
+        assert!(tracker.anchor(3, Rect::new(68, 100, 116, 239), &frame, 0, &config()));
+        let anchor = tracker.anchor.as_ref().unwrap();
+        let bottom_full = (anchor.position.1 + i32::from(anchor.size.1)) * 2;
+        assert!(bottom_full <= 176, "template reaches row {bottom_full}");
+    }
+}

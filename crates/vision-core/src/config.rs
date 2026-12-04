@@ -10,22 +10,42 @@ pub struct VisionConfig {
     pub recheck_ms: u32,
     pub enroll_samples: u8,
     pub enroll_timeout_ms: u32,
+    pub fast_search_px: u16,
+    pub fast_max_mad: u8,
+    pub fast_distinct_ratio: f32,
+    pub fast_max_misses: u8,
+    pub fast_template_max_px: u16,
+    pub fast_template_min_px: u16,
+    pub fast_max_correction: f32,
+    pub view_bottom_fraction: f32,
+}
+
+impl VisionConfig {
+    pub const DEFAULT: Self = Self {
+        min_face_score: 0.5,
+        min_person_score: 0.5,
+        track_iou: 0.1,
+        track_max_misses: 5,
+        match_similarity: 0.5,
+        match_margin: 0.1,
+        target_confirmations: 3,
+        recheck_ms: 1_000,
+        enroll_samples: 3,
+        enroll_timeout_ms: 10_000,
+        fast_search_px: 12,
+        fast_max_mad: 20,
+        fast_distinct_ratio: 0.8,
+        fast_max_misses: 5,
+        fast_template_max_px: 24,
+        fast_template_min_px: 6,
+        fast_max_correction: 1.0,
+        view_bottom_fraction: 0.73,
+    };
 }
 
 impl Default for VisionConfig {
     fn default() -> Self {
-        Self {
-            min_face_score: 0.5,
-            min_person_score: 0.5,
-            track_iou: 0.1,
-            track_max_misses: 5,
-            match_similarity: 0.5,
-            match_margin: 0.1,
-            target_confirmations: 3,
-            recheck_ms: 1_000,
-            enroll_samples: 3,
-            enroll_timeout_ms: 10_000,
-        }
+        Self::DEFAULT
     }
 }
 

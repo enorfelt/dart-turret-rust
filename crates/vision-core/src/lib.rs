@@ -4,6 +4,7 @@ extern crate alloc;
 
 pub mod config;
 pub mod enroll;
+pub mod fast;
 pub mod gallery;
 pub mod identity;
 pub mod luma;
