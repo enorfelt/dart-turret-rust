@@ -2,6 +2,7 @@ mod board;
 mod camera;
 mod console;
 mod face;
+mod frames;
 mod http;
 mod link;
 mod pipeline;
@@ -75,8 +76,8 @@ fn run() -> anyhow::Result<()> {
     };
     let (requests, received) = mpsc::channel();
     let shared = pipeline::start(
+        camera,
         Vision {
-            camera,
             person_detector,
             faces: None,
             storage,

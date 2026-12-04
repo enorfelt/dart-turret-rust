@@ -1,3 +1,4 @@
+use std::ffi::CStr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex};
@@ -5,8 +6,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use esp_idf_svc::hal::cpu::Core;
-use esp_idf_svc::hal::delay::FreeRtos;
-use esp_idf_svc::hal::task::thread::ThreadSpawnConfiguration;
+use esp_idf_svc::hal::task::thread::{MallocCap, ThreadSpawnConfiguration};
 use esp_idf_svc::sys::esp_timer_get_time;
 use turret_proto::{Message, Person, Targets, MAX_PEOPLE};
 use vision_core::config::VisionConfig;
@@ -25,6 +25,7 @@ use crate::camera::Camera;
 use crate::face::{
     Detection, Detector, Embedder, Image, PersonDetection, PersonDetector, MAX_FACES,
 };
+use crate::frames::{EncodeJob, Frames};
 use crate::link::Link;
 use crate::storage::Storage;
 
@@ -53,6 +54,7 @@ pub struct PersonSummary {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Stats {
     pub fps: f32,
+    pub camera_fps: f32,
     pub capture_ms: u32,
     pub encode_ms: u32,
     pub detect_ms: u32,
@@ -106,7 +108,6 @@ pub struct Faces {
 }
 
 pub struct Vision {
-    pub camera: Camera,
     pub person_detector: PersonDetector,
     pub faces: Option<Faces>,
     pub storage: Option<Storage>,
@@ -116,9 +117,19 @@ pub struct Vision {
 }
 
 const STACK_SIZE: usize = 24 * 1024;
+const CAMERA_STACK_SIZE: usize = 8 * 1024;
+const ENCODE_STACK_SIZE: usize = 16 * 1024;
+const CAMERA_PRIORITY: u8 = 8;
+const VISION_PRIORITY: u8 = 5;
+const ENCODE_PRIORITY: u8 = 4;
 const JPEG_QUALITY: u8 = 70;
+const FPS_WEIGHT: f32 = 0.1;
 
-pub fn start(vision: Vision, requests: Receiver<Request>) -> anyhow::Result<Arc<Shared>> {
+pub fn start(
+    camera: Camera,
+    vision: Vision,
+    requests: Receiver<Request>,
+) -> anyhow::Result<Arc<Shared>> {
     let shared = Arc::new(Shared {
         frame: Mutex::new((0, None)),
         frame_ready: Condvar::new(),
@@ -129,20 +140,129 @@ pub fn start(vision: Vision, requests: Receiver<Request>) -> anyhow::Result<Arc<
         card: vision.storage.is_some(),
         viewers: AtomicUsize::new(0),
     });
+    let frames = Arc::new(Frames::new());
+
+    let (worker, worker_frames) = (shared.clone(), frames.clone());
+    spawn(
+        c"vision",
+        Core::Core1,
+        VISION_PRIORITY,
+        STACK_SIZE,
+        false,
+        move || Pipeline::new(vision, worker, worker_frames).run(requests),
+    )?;
+    let (encoder, encoder_frames) = (shared.clone(), frames.clone());
+    spawn(
+        c"encode",
+        Core::Core0,
+        ENCODE_PRIORITY,
+        ENCODE_STACK_SIZE,
+        true,
+        move || run_encode(&encoder, &encoder_frames),
+    )?;
+    let grabber = shared.clone();
+    spawn(
+        c"camera",
+        Core::Core0,
+        CAMERA_PRIORITY,
+        CAMERA_STACK_SIZE,
+        true,
+        move || run_camera(camera, &grabber, &frames),
+    )?;
+    Ok(shared)
+}
+
+fn spawn(
+    name: &'static CStr,
+    core: Core,
+    priority: u8,
+    stack_size: usize,
+    psram_stack: bool,
+    run: impl FnOnce() + Send + 'static,
+) -> anyhow::Result<()> {
+    let defaults = ThreadSpawnConfiguration::default();
     ThreadSpawnConfiguration {
-        name: Some(c"vision"),
-        stack_size: STACK_SIZE,
-        pin_to_core: Some(Core::Core1),
-        ..Default::default()
+        name: Some(name),
+        stack_size,
+        priority,
+        pin_to_core: Some(core),
+        stack_alloc_caps: if psram_stack {
+            MallocCap::Spiram | MallocCap::Cap8bit
+        } else {
+            defaults.stack_alloc_caps
+        },
+        ..defaults
     }
     .set()?;
-    let worker = shared.clone();
-    let spawned = thread::Builder::new()
-        .stack_size(STACK_SIZE)
-        .spawn(move || Pipeline::new(vision, worker).run(requests));
+    let spawned = thread::Builder::new().stack_size(stack_size).spawn(run);
     ThreadSpawnConfiguration::default().set()?;
     spawned?;
-    Ok(shared)
+    Ok(())
+}
+
+fn average(previous: f32, rate: f32) -> f32 {
+    if previous == 0.0 {
+        rate
+    } else {
+        previous + FPS_WEIGHT * (rate - previous)
+    }
+}
+
+fn run_camera(mut camera: Camera, shared: &Shared, frames: &Frames) {
+    let mut last: Option<Instant> = None;
+    loop {
+        let Some(frame) = camera.capture() else {
+            log::warn!("vision frame: no camera frame");
+            thread::sleep(Duration::from_millis(100));
+            continue;
+        };
+        if frames.detect.is_empty() {
+            if let Some(mut image) = frames.pool.get() {
+                image.copy_from(&frame);
+                if let Some(replaced) = frames.detect.put(image) {
+                    frames.pool.give(replaced);
+                }
+            }
+        }
+        drop(frame);
+        if let Some(last) = last.replace(Instant::now()) {
+            let rate = 1000.0 / (last.elapsed().as_millis().max(1) as f32);
+            let mut stats = shared.stats.lock().unwrap();
+            stats.camera_fps = average(stats.camera_fps, rate);
+        }
+    }
+}
+
+fn run_encode(shared: &Shared, frames: &Frames) {
+    let mut seq = 0u16;
+    loop {
+        let job = frames.encode.take();
+        let start = Instant::now();
+        match job.image.encode_jpeg(JPEG_QUALITY) {
+            Ok(jpeg) => {
+                seq = seq.wrapping_add(1);
+                shared.publish(stream_message(&job, seq, &jpeg));
+                let mut stats = shared.stats.lock().unwrap();
+                stats.encode_ms = start.elapsed().as_millis() as u32;
+                stats.jpeg_bytes = jpeg.len();
+            }
+            Err(error) => log::warn!("encoding the stream frame: {error:#}"),
+        }
+        frames.pool.give(job.image);
+    }
+}
+
+fn stream_message(job: &EncodeJob, seq: u16, jpeg: &[u8]) -> Vec<u8> {
+    let header = StreamHeader {
+        flags: job.flags,
+        seq,
+        width: job.image.width(),
+        height: job.image.height(),
+    };
+    let mut message = vec![0; frame_header_len(job.boxes.len()) + jpeg.len()];
+    let len = encode_header(&header, &job.boxes, &mut message);
+    message[len..].copy_from_slice(jpeg);
+    message
 }
 
 struct Pipeline {
@@ -152,14 +272,14 @@ struct Pipeline {
     enrollment: Option<Enrollment>,
     embedding: Vec<f32>,
     person_scores: heapless::Vec<u8, MAX_FACES>,
-    image: Image,
+    frames: Arc<Frames>,
+    last_detected: Option<Instant>,
     boot: Instant,
-    seq: u16,
     targets_seq: u16,
 }
 
 impl Pipeline {
-    fn new(vision: Vision, shared: Arc<Shared>) -> Self {
+    fn new(vision: Vision, shared: Arc<Shared>, frames: Arc<Frames>) -> Self {
         let embedding = match &vision.faces {
             Some(faces) => vec![0.0; faces.embedder.len()],
             None => Vec::new(),
@@ -171,9 +291,9 @@ impl Pipeline {
             enrollment: None,
             embedding,
             person_scores: heapless::Vec::new(),
-            image: Image::default(),
+            frames,
+            last_detected: None,
             boot: Instant::now(),
-            seq: 0,
             targets_seq: 0,
         }
     }
@@ -195,8 +315,6 @@ impl Pipeline {
                 log::warn!("vision frame: {error:#}");
                 thread::sleep(Duration::from_millis(100));
             }
-            // Lets core 1's idle task run, which feeds the task watchdog.
-            FreeRtos::delay_ms(1);
         }
     }
 
@@ -251,22 +369,15 @@ impl Pipeline {
     }
 
     fn frame(&mut self) -> anyhow::Result<()> {
-        let start = Instant::now();
-        let frame = self
-            .vision
-            .camera
-            .capture()
-            .ok_or_else(|| anyhow::anyhow!("no camera frame"))?;
-        self.image.copy_from(&frame);
-        drop(frame);
-        let image = core::mem::take(&mut self.image);
-        let result = self.process(&image, start);
-        self.image = image;
+        let waiting = Instant::now();
+        let image = self.frames.detect.take();
+        let waited = waiting.elapsed();
+        let result = self.process(&image, Instant::now(), waited);
+        self.hand_over(image);
         result
     }
 
-    fn process(&mut self, image: &Image, start: Instant) -> anyhow::Result<()> {
-        let captured = start.elapsed();
+    fn process(&mut self, image: &Image, start: Instant, waited: Duration) -> anyhow::Result<()> {
         let (detections, detected) = match self.vision.faces.take() {
             Some(mut faces) => {
                 let result = self.recognize(&mut faces, image, start);
@@ -275,23 +386,25 @@ impl Pipeline {
             }
             None => self.track_people(image, start),
         };
-        let embedded = start.elapsed();
-
-        let mut jpeg_bytes = 0;
-        if self.shared.viewers() > 0 {
-            let jpeg = image.encode_jpeg(JPEG_QUALITY)?;
-            jpeg_bytes = jpeg.len();
-            let message = self.encode(image, &jpeg);
-            self.shared.publish(message);
-        }
-        let encoded = start.elapsed();
-        self.record(captured, detected, embedded, encoded, detections);
-        let mut stats = self.shared.stats.lock().unwrap();
-        stats.luma = image.mean_luma();
-        if jpeg_bytes > 0 {
-            stats.jpeg_bytes = jpeg_bytes;
-        }
+        let sent = start.elapsed();
+        self.record(waited, detected, sent, detections);
+        self.shared.stats.lock().unwrap().luma = image.mean_luma();
         Ok(())
+    }
+
+    fn hand_over(&mut self, image: Image) {
+        if self.shared.viewers() == 0 {
+            self.frames.pool.give(image);
+            return;
+        }
+        let (boxes, flags) = self.stream_boxes();
+        if let Some(replaced) = self.frames.encode.put(EncodeJob {
+            image,
+            boxes,
+            flags,
+        }) {
+            self.frames.pool.give(replaced.image);
+        }
     }
 
     fn track_people(&mut self, image: &Image, start: Instant) -> (usize, Duration) {
@@ -452,8 +565,8 @@ impl Pipeline {
         Ok(id)
     }
 
-    fn encode(&mut self, image: &Image, jpeg: &[u8]) -> Vec<u8> {
-        let boxes: heapless::Vec<StreamBox, MAX_STREAM_BOXES> = self
+    fn stream_boxes(&self) -> (heapless::Vec<StreamBox, MAX_STREAM_BOXES>, u8) {
+        let boxes = self
             .tracker
             .tracks()
             .iter()
@@ -467,17 +580,7 @@ impl Pipeline {
         if self.enrollment.is_some() {
             flags |= FLAG_ENROLLING;
         }
-        self.seq = self.seq.wrapping_add(1);
-        let header = StreamHeader {
-            flags,
-            seq: self.seq,
-            width: image.width(),
-            height: image.height(),
-        };
-        let mut message = vec![0; frame_header_len(boxes.len()) + jpeg.len()];
-        let len = encode_header(&header, &boxes, &mut message);
-        message[len..].copy_from_slice(jpeg);
-        message
+        (boxes, flags)
     }
 
     fn stream_box(&self, track: &Track) -> StreamBox {
@@ -496,26 +599,17 @@ impl Pipeline {
         }
     }
 
-    fn record(
-        &self,
-        captured: Duration,
-        detected: Duration,
-        embedded: Duration,
-        encoded: Duration,
-        detections: usize,
-    ) {
+    fn record(&mut self, waited: Duration, detected: Duration, sent: Duration, detections: usize) {
         let ms = |d: Duration| d.as_millis() as u32;
+        let now = Instant::now();
         let mut stats = self.shared.stats.lock().unwrap();
-        let frame_fps = 1000.0 / ms(encoded).max(1) as f32;
-        stats.fps = if stats.fps == 0.0 {
-            frame_fps
-        } else {
-            stats.fps * 0.9 + frame_fps * 0.1
-        };
-        stats.capture_ms = ms(captured);
-        stats.detect_ms = ms(detected - captured);
-        stats.recognize_send_ms = ms(embedded - detected);
-        stats.encode_ms = ms(encoded - embedded);
+        if let Some(last) = self.last_detected.replace(now) {
+            let rate = 1000.0 / (now.duration_since(last).as_millis().max(1) as f32);
+            stats.fps = average(stats.fps, rate);
+        }
+        stats.capture_ms = ms(waited);
+        stats.detect_ms = ms(detected);
+        stats.recognize_send_ms = ms(sent - detected);
         stats.detections = detections;
         stats.tracks = self.tracker.tracks().len();
         drop(stats);
