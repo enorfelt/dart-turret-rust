@@ -92,7 +92,13 @@ fn run(line: &str, shared: &Shared, link: Option<&Link>) {
                 wifi::SSID
             );
             match link.map(Link::turret_heard_ms_ago) {
-                Some(Some(ms)) => println!("turret heard {ms} ms ago"),
+                Some(Some(ms)) => println!(
+                    "turret heard {ms} ms ago, follow {}",
+                    match link.and_then(Link::follow) {
+                        Some(track) => format!("#{track}"),
+                        None => "none".into(),
+                    }
+                ),
                 Some(None) => println!("turret not heard"),
                 None => println!("turret link failed to start"),
             }

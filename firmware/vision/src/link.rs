@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
@@ -12,12 +12,16 @@ use crate::wifi;
 
 const HEARTBEAT_PERIOD: Duration = Duration::from_millis(500);
 const NEVER: u32 = 0;
+const NO_TRACK: u8 = u8::MAX;
+const FOLLOW_TIMEOUT_MS: u32 = 1_500;
 
 #[derive(Clone)]
 pub struct Link {
     espnow: Arc<EspNow<'static>>,
     peer: [u8; 6],
     turret_heard_ms: Arc<AtomicU32>,
+    follow_track: Arc<AtomicU8>,
+    follow_heard_ms: Arc<AtomicU32>,
 }
 
 pub fn start(peer: [u8; 6], key: [u8; 16]) -> anyhow::Result<Link> {
@@ -38,23 +42,37 @@ pub fn start(peer: [u8; 6], key: [u8; 16]) -> anyhow::Result<Link> {
         ..Default::default()
     })?;
     let turret_heard_ms = Arc::new(AtomicU32::new(NEVER));
-    let heard = turret_heard_ms.clone();
+    let follow_track = Arc::new(AtomicU8::new(NO_TRACK));
+    let follow_heard_ms = Arc::new(AtomicU32::new(NEVER));
+    let (heard, track_slot, track_heard) = (
+        turret_heard_ms.clone(),
+        follow_track.clone(),
+        follow_heard_ms.clone(),
+    );
     espnow.register_recv_cb(move |info, data| {
         if *info.src_addr != peer {
             return;
         }
-        if let Ok(Message::Heartbeat {
-            node: NodeId::Turret,
-            ..
-        }) = decode(data)
-        {
-            heard.store(now_ms().max(1), Ordering::Relaxed);
+        match decode(data) {
+            Ok(Message::Heartbeat {
+                node: NodeId::Turret,
+                ..
+            }) => heard.store(now_ms().max(1), Ordering::Relaxed),
+            Ok(Message::Follow { track }) => {
+                let now = now_ms().max(1);
+                heard.store(now, Ordering::Relaxed);
+                track_slot.store(track.unwrap_or(NO_TRACK), Ordering::Relaxed);
+                track_heard.store(now, Ordering::Relaxed);
+            }
+            _ => {}
         }
     })?;
     let link = Link {
         espnow: Arc::new(espnow),
         peer,
         turret_heard_ms,
+        follow_track,
+        follow_heard_ms,
     };
     let heartbeat = link.clone();
     task::spawn_with_psram_stack(c"heartbeat", 4 * 1024, move || loop {
@@ -76,6 +94,14 @@ impl Link {
             .map_err(|error| anyhow::anyhow!("encoding link message: {error}"))?;
         self.espnow.send(self.peer, bytes)?;
         Ok(())
+    }
+
+    pub fn follow(&self) -> Option<u8> {
+        let heard = self.follow_heard_ms.load(Ordering::Relaxed);
+        if heard == NEVER || now_ms().wrapping_sub(heard) > FOLLOW_TIMEOUT_MS {
+            return None;
+        }
+        Some(self.follow_track.load(Ordering::Relaxed)).filter(|&track| track != NO_TRACK)
     }
 
     pub fn turret_heard_ms_ago(&self) -> Option<u32> {
