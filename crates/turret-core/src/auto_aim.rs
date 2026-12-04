@@ -17,7 +17,7 @@ pub struct AutoAimConfig {
     pub shoulder_ratio: f32,
     pub bottom_tolerance_px: u16,
     pub view_bottom_fraction: f32,
-    pub default_interval_ms: u32,
+    pub correction_period_ms: u32,
     pub filter_alpha: f32,
     pub filter_beta: f32,
     pub max_predict_ms: u64,
@@ -40,7 +40,7 @@ impl AutoAimConfig {
         shoulder_ratio: 0.75,
         bottom_tolerance_px: 6,
         view_bottom_fraction: 0.73,
-        default_interval_ms: 170,
+        correction_period_ms: 170,
         filter_alpha: 0.6,
         filter_beta: 0.25,
         max_predict_ms: 300,
@@ -56,7 +56,6 @@ impl Default for AutoAimConfig {
 
 const HISTORY_LEN: usize = 64;
 const HISTORY_TOLERANCE_MS: u64 = 50;
-const INTERVAL_WEIGHT: f32 = 0.3;
 
 fn round(value: f32) -> i32 {
     if value >= 0.0 {
@@ -208,7 +207,6 @@ pub struct AutoAim {
     last_seen_ms: u64,
     last_seq: Option<u16>,
     last_message_ms: Option<u64>,
-    interval_ms: f32,
     in_view: bool,
 }
 
@@ -223,7 +221,6 @@ impl AutoAim {
             last_seen_ms: 0,
             last_seq: None,
             last_message_ms: None,
-            interval_ms: config.default_interval_ms as f32,
             in_view: false,
         }
     }
@@ -267,7 +264,7 @@ impl AutoAim {
             }
         }
         self.last_seq = Some(targets.seq);
-        self.update_interval(now_ms);
+        self.last_message_ms = Some(now_ms);
 
         let at_capture = at_capture?;
         let Some(track) = self.selected.filter(|_| self.on) else {
@@ -311,7 +308,7 @@ impl AutoAim {
             seconds: elapsed_ms.min(self.config.max_predict_ms) as f32 / 1000.0,
             predicting: elapsed_ms <= self.config.max_predict_ms,
             period_ms,
-            share: (period_ms as f32 / self.interval_ms.max(1.0)).min(1.0),
+            share: (period_ms as f32 / self.config.correction_period_ms.max(1) as f32).min(1.0),
         };
         let max_correction_px = self.config.max_step_fraction * estimate.width_px;
         let (pan, pan_speed) = self.axis_follow(
@@ -378,16 +375,6 @@ impl AutoAim {
                 });
             }
         }
-    }
-
-    fn update_interval(&mut self, now_ms: u64) {
-        if let Some(previous) = self.last_message_ms {
-            let gap = now_ms.saturating_sub(previous);
-            if gap <= self.config.lost_after_ms {
-                self.interval_ms += INTERVAL_WEIGHT * (gap as f32 - self.interval_ms);
-            }
-        }
-        self.last_message_ms = Some(now_ms);
     }
 
     fn axis_follow(
@@ -892,18 +879,26 @@ mod tests {
     }
 
     #[test]
-    fn faster_messages_correct_faster() {
-        let mut aim = following();
+    fn correction_rate_does_not_depend_on_the_message_rate() {
         let people = [at_chest(200, 120)];
-        for i in 0..40u16 {
-            aim.on_targets(
+        let mut detection_rate = following();
+        let mut fast_rate = following();
+        for i in 0..20u16 {
+            detection_rate.on_targets(
                 &targets(1 + i, &people),
                 Some((500, 450)),
-                100 + u64::from(i) * 100,
+                100 + u64::from(i) * 170,
+            );
+            fast_rate.on_targets(
+                &targets(1 + i, &people),
+                Some((500, 450)),
+                3330 + u64::from(i) * 50,
             );
         }
-        let m = aim.follow(4000, (500, 450), &gimbal()).unwrap();
-        assert_eq!(m.pan, 504);
+        assert_eq!(
+            detection_rate.follow(3330, (500, 450), &gimbal()),
+            fast_rate.follow(4280, (500, 450), &gimbal())
+        );
     }
 
     #[test]
@@ -954,15 +949,6 @@ mod tests {
             2000,
         );
         assert!(moved.is_some());
-    }
-
-    #[test]
-    fn long_gap_does_not_skew_the_interval() {
-        let mut aim = following();
-        let people = [at_chest(200, 120)];
-        aim.on_targets(&targets(1000, &people), Some((500, 450)), 100);
-        let m = step(&mut aim, &targets(1, &people), (500, 450), 2000).unwrap();
-        assert_eq!((m.pan, m.pan_speed), (502, 100));
     }
 
     #[test]
