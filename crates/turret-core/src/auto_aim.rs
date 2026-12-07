@@ -241,6 +241,10 @@ impl AutoAim {
         self.drop_selection();
     }
 
+    pub fn last_box(&self) -> Option<Person> {
+        self.last_box.map(|(person, _)| person)
+    }
+
     pub fn status(&self) -> AutoAimStatus {
         AutoAimStatus {
             on: self.on,
@@ -1066,6 +1070,15 @@ mod tests {
             None
         );
         assert_eq!(aim.status().selected, Some(1));
+    }
+
+    #[test]
+    fn last_box_is_the_selected_persons_latest_box() {
+        let mut aim = following();
+        assert_eq!(aim.last_box(), None);
+        let people = [person(1, 100, 40, 60, 120), person(2, 200, 40, 60, 120)];
+        aim.on_targets(&targets(1, &people), Some((500, 450)), 100);
+        assert_eq!(aim.last_box(), Some(people[0]));
     }
 
     fn second_frame(

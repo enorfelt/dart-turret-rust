@@ -5,38 +5,31 @@ use vision_core::stream::{StreamBox, MAX_STREAM_BOXES};
 use crate::face::Image;
 
 pub struct Slot<T> {
-    state: Mutex<(Option<T>, bool)>,
+    value: Mutex<Option<T>>,
     filled: Condvar,
 }
 
 impl<T> Slot<T> {
     pub fn new() -> Self {
         Self {
-            state: Mutex::new((None, false)),
+            value: Mutex::new(None),
             filled: Condvar::new(),
         }
     }
 
     pub fn put(&self, value: T) -> Option<T> {
-        let replaced = self.state.lock().unwrap().0.replace(value);
+        let replaced = self.value.lock().unwrap().replace(value);
         self.filled.notify_one();
         replaced
     }
 
     pub fn take(&self) -> T {
-        let mut guard = self.state.lock().unwrap();
-        guard.1 = true;
-        let mut guard = self
-            .filled
-            .wait_while(guard, |(value, _)| value.is_none())
-            .unwrap();
-        guard.1 = false;
-        guard.0.take().expect("slot is filled")
-    }
-
-    pub fn wants(&self) -> bool {
-        let guard = self.state.lock().unwrap();
-        guard.1 && guard.0.is_none()
+        let guard = self.value.lock().unwrap();
+        self.filled
+            .wait_while(guard, |value| value.is_none())
+            .unwrap()
+            .take()
+            .expect("slot is filled")
     }
 }
 
@@ -77,7 +70,8 @@ impl Frames {
         Self {
             detect: Slot::new(),
             encode: Slot::new(),
-            pool: Pool::new(3),
+            // One each for the detect slot, detection, the encode slot, the encoder and the camera's next frame.
+            pool: Pool::new(5),
         }
     }
 }

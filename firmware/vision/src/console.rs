@@ -78,7 +78,7 @@ fn run(line: &str, shared: &Shared, link: Option<&Link>) {
                 shared.viewers()
             );
             println!(
-                "aim {:.1} Hz, match {} us, {}, last correction {}",
+                "aim {:.1} Hz, match {} us, {}, last correction {}, box {}",
                 stats.aim_hz,
                 stats.match_us,
                 match stats.fast_state {
@@ -88,6 +88,11 @@ fn run(line: &str, shared: &Shared, link: Option<&Link>) {
                 },
                 match stats.last_correction {
                     Some((dx, dy)) => format!("{dx},{dy} px"),
+                    None => "none".to_string(),
+                },
+                match stats.tracked {
+                    Some(rect) =>
+                        format!("{},{} {}x{}", rect.x0, rect.y0, rect.width(), rect.height()),
                     None => "none".to_string(),
                 }
             );

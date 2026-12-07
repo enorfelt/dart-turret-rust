@@ -112,15 +112,24 @@ impl Tracking {
 
     pub fn tick(&mut self, now_ms: u64, remote: &Remote) {
         if let Some(track) = self.auto_aim.tick(now_ms) {
-            lost(track, remote);
+            log::info!("target lost: #{track}, not seen for a while");
+            remote.event(RemoteEvent::TargetLost { track });
         }
     }
 
     fn measure(&mut self, targets: &Targets, heard_ms: u64, remote: &Remote) {
         let captured_ms = heard_ms.saturating_sub(u64::from(targets.age_ms));
         let at_capture = self.history.at(captured_ms);
+        let previous = self.auto_aim.last_box();
         if let Some(track) = self.auto_aim.on_targets(targets, at_capture, heard_ms) {
-            lost(track, remote);
+            let found = targets.people.iter().find(|person| person.track == track);
+            log::info!(
+                "target lost: #{track}, box jumped or resized from {previous:?} to {found:?} in a {}-person Targets seq {} aged {} ms",
+                targets.people.len(),
+                targets.seq,
+                targets.age_ms
+            );
+            remote.event(RemoteEvent::TargetLost { track });
         }
     }
 
@@ -153,9 +162,4 @@ impl Tracking {
             self.targets_at_ms.pop_front();
         }
     }
-}
-
-fn lost(track: u8, remote: &Remote) {
-    log::info!("target lost: #{track}");
-    remote.event(RemoteEvent::TargetLost { track });
 }

@@ -62,6 +62,7 @@ pub struct Stats {
     pub match_us: u32,
     pub fast_state: State,
     pub last_correction: Option<(i16, i16)>,
+    pub tracked: Option<Rect>,
     pub capture_ms: u32,
     pub encode_ms: u32,
     pub detect_ms: u32,
@@ -188,6 +189,7 @@ pub fn start(
                 detecting: Vec::new(),
                 last_frame: None,
                 last_sent: None,
+                last_state: State::Off,
             }
             .run(&grabber, &frames)
         },
@@ -236,7 +238,7 @@ pub struct DetectionReport {
     tracks: heapless::Vec<ReportedTrack, MAX_TRACKS>,
 }
 
-const DETECTING_FRAMES: usize = 3;
+const DETECTING_FRAMES: usize = 4;
 
 struct Grabber {
     camera: Camera,
@@ -248,6 +250,7 @@ struct Grabber {
     detecting: Vec<(i64, Luma)>,
     last_frame: Option<Instant>,
     last_sent: Option<Instant>,
+    last_state: State,
 }
 
 impl Grabber {
@@ -263,14 +266,12 @@ impl Grabber {
             self.luma
                 .fill_half_from_rgb565be(frame.pixels(), width, height);
             let mut handed_over = false;
-            if frames.detect.wants() {
-                if let Some(mut image) = frames.pool.get() {
-                    image.copy_from(&frame);
-                    if let Some(replaced) = frames.detect.put(image) {
-                        frames.pool.give(replaced);
-                    }
-                    handed_over = true;
+            if let Some(mut image) = frames.pool.get() {
+                image.copy_from(&frame);
+                if let Some(replaced) = frames.detect.put(image) {
+                    frames.pool.give(replaced);
                 }
+                handed_over = true;
             }
             drop(frame);
             if handed_over {
@@ -278,8 +279,10 @@ impl Grabber {
             }
             self.tracker
                 .select(self.link.as_ref().and_then(Link::follow));
+            self.note_state("turret selection");
             self.apply_reports(shared);
             self.follow(captured_us, width, height, shared);
+            self.note_state("no match for several frames");
             self.count_frame(shared);
         }
     }
@@ -309,6 +312,7 @@ impl Grabber {
             if let Outcome::Corrected { dx, dy } = outcome {
                 shared.stats.lock().unwrap().last_correction = Some((dx, dy));
             }
+            self.note_state(&format!("detection: {outcome:?}"));
         }
     }
 
@@ -329,6 +333,7 @@ impl Grabber {
         let Some(rect) = found else {
             return;
         };
+        stats.tracked = Some(rect);
         let now = Instant::now();
         if let Some(last) = self.last_sent.replace(now) {
             let rate = 1000.0 / (now.duration_since(last).as_millis().max(1) as f32);
@@ -339,6 +344,14 @@ impl Grabber {
             heapless::Vec::from_iter([person(track, self.tracker.score(), rect, width, height)]);
         if let Err(error) = link.send_targets(people, width, height, captured_us) {
             log::warn!("sending tracked target: {error:#}");
+        }
+    }
+
+    fn note_state(&mut self, cause: &str) {
+        let state = self.tracker.state();
+        if state != self.last_state {
+            log::info!("fast tracker {:?} -> {state:?} ({cause})", self.last_state);
+            self.last_state = state;
         }
     }
 

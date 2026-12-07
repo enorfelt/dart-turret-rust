@@ -12,9 +12,17 @@ harness = false
 [profile.release]
 opt-level = "s"
 
+[profile.release.package.vision-core]
+opt-level = 3
+
 [profile.dev]
 debug = true
 opt-level = "z"
+
+[profile.dev.package.vision-core]
+opt-level = 3
+debug-assertions = false
+overflow-checks = false
 
 [dependencies]
 anyhow = "1"

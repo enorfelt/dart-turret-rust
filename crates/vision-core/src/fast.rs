@@ -432,7 +432,11 @@ mod tests {
     fn identical_copy_nearby_is_not_followed() {
         let mut tracker = anchored_at(40, 50, &[(40, 50, 1)]);
         let frame = scene(160, 120, 128, &[(40, 50, 1), (40 + PATCH, 50, 1)]);
-        assert_eq!(tracker.track(&frame, FRAME_US, &config()), None);
+        let reaching = VisionConfig {
+            fast_search_px: PATCH as u16,
+            ..config()
+        };
+        assert_eq!(tracker.track(&frame, FRAME_US, &reaching), None);
     }
 
     #[test]
