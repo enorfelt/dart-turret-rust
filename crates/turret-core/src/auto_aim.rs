@@ -280,7 +280,10 @@ impl AutoAim {
             return None;
         };
         let Some(selected) = targets.people.iter().find(|p| p.track == track) else {
-            self.in_view = false;
+            // The vision node leaves the person its fast tracker follows out of detection Targets.
+            if now_ms.saturating_sub(self.last_seen_ms) > self.config.lost_after_ms / 2 {
+                self.in_view = false;
+            }
             return None;
         };
         self.in_view = true;
@@ -1184,6 +1187,21 @@ mod tests {
         aim.on_targets(&stale(11, 200), Some((500, 450)), now + 20);
         assert!(aim.status().in_view);
         assert_eq!(aim.tick(now + 20 + CFG.lost_after_ms - 1), None);
+    }
+
+    #[test]
+    fn targets_without_the_followed_person_keep_them_in_view_briefly() {
+        let mut aim = following();
+        aim.on_targets(&targets(1, &[at_chest(160, 120)]), Some((500, 450)), 100);
+        let others = [person(2, 250, 40, 40, 100)];
+        aim.on_targets(&targets(2, &others), Some((500, 450)), 150);
+        assert!(aim.status().in_view);
+        aim.on_targets(
+            &targets(3, &others),
+            Some((500, 450)),
+            100 + CFG.lost_after_ms / 2 + 1,
+        );
+        assert!(!aim.status().in_view);
     }
 
     #[test]
