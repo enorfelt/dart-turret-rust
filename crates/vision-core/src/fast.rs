@@ -45,6 +45,7 @@ struct Anchor {
     step_us: i64,
     rect: Rect,
     captured_us: i64,
+    confirmed_us: i64,
     misses: u8,
 }
 
@@ -90,24 +91,21 @@ impl FastTracker {
         let Some(selected) = self.selected else {
             return Outcome::Off;
         };
-        let Some(reported) = tracks.iter().find(|track| track.id == selected) else {
-            self.unanchor();
-            return Outcome::Waiting;
-        };
-        if !reported.detected {
-            return if self.anchor.is_some() {
-                Outcome::Kept
-            } else {
-                Outcome::Waiting
-            };
-        }
-        self.score = reported.score;
         let at_frame = self
             .history
             .iter()
             .filter(|(t, _)| (t - captured_us).abs() <= SAME_FRAME_US)
             .min_by_key(|(t, _)| (t - captured_us).abs())
             .map(|&(_, rect)| rect);
+        let reported = tracks
+            .iter()
+            .find(|track| track.id == selected && track.detected)
+            .or_else(|| adopted(tracks, at_frame, config))
+            .copied();
+        let Some(reported) = reported else {
+            return self.unconfirmed(captured_us, config);
+        };
+        self.score = reported.score;
         let (Some(anchor), Some(ours)) = (&self.anchor, at_frame) else {
             return if self.anchor(selected, reported.rect, frame, captured_us, config) {
                 Outcome::Anchored
@@ -132,6 +130,9 @@ impl FastTracker {
             self.unanchor();
             return Outcome::Waiting;
         };
+        if let Some(anchor) = self.anchor.as_mut() {
+            anchor.confirmed_us = anchor.confirmed_us.max(captured_us);
+        }
         for (at, rect) in self.history.iter_mut() {
             if *at >= captured_us - SAME_FRAME_US {
                 *rect = shifted(*rect, applied.0, applied.1);
@@ -141,6 +142,17 @@ impl FastTracker {
             dx: dx as i16,
             dy: dy as i16,
         }
+    }
+
+    fn unconfirmed(&mut self, captured_us: i64, config: &VisionConfig) -> Outcome {
+        let Some(anchor) = &self.anchor else {
+            return Outcome::Waiting;
+        };
+        if captured_us - anchor.confirmed_us > i64::from(config.fast_unconfirmed_ms) * 1000 {
+            self.unanchor();
+            return Outcome::Waiting;
+        }
+        Outcome::Kept
     }
 
     pub fn following(&self) -> Option<u8> {
@@ -169,6 +181,7 @@ impl FastTracker {
             step_us: 0,
             rect,
             captured_us,
+            confirmed_us: captured_us,
             misses: 0,
         });
         self.remember(captured_us, rect);
@@ -248,6 +261,21 @@ fn take_template(frame: &Luma, position: (i32, i32), size: (u16, u16)) -> Vec<u8
         .flat_map(|y| (0..i32::from(size.0)).map(move |x| (x, y)))
         .map(|(x, y)| pixel(frame, position.0 + x, position.1 + y))
         .collect()
+}
+
+fn adopted<'a>(
+    tracks: &'a [ReportedTrack],
+    ours: Option<Rect>,
+    config: &VisionConfig,
+) -> Option<&'a ReportedTrack> {
+    let ours = ours?;
+    tracks
+        .iter()
+        .filter(|track| track.detected)
+        .map(|track| (track, track.rect.iou(&ours)))
+        .filter(|(_, iou)| *iou >= config.fast_adopt_iou)
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(track, _)| track)
 }
 
 fn blend(from: Rect, to: Rect, fraction: f32) -> Rect {
@@ -699,11 +727,54 @@ mod tests {
     }
 
     #[test]
-    fn track_dropped_by_the_iou_tracker_drops_the_anchor() {
+    fn track_dropped_by_the_iou_tracker_keeps_following_for_a_while() {
         let (mut tracker, scenes) = walking(2);
         let outcome = tracker.on_detection(&[], &scenes[2], 2 * FRAME_US, &config());
+        assert_eq!(outcome, Outcome::Kept);
+        assert_eq!(tracker.following(), Some(3));
+    }
+
+    #[test]
+    fn unconfirmed_for_too_long_drops_the_anchor() {
+        let (mut tracker, scenes) = walking(2);
+        let late = i64::from(config().fast_unconfirmed_ms) * 1000 + 1;
+        let outcome = tracker.on_detection(&[], &scenes[2], late, &config());
         assert_eq!(outcome, Outcome::Waiting);
         assert_eq!(tracker.following(), None);
+    }
+
+    #[test]
+    fn renamed_track_on_the_box_corrects_it() {
+        let (mut tracker, scenes) = walking(4);
+        let at_t2 = tracker
+            .history
+            .iter()
+            .find(|(t, _)| *t == 2 * FRAME_US)
+            .unwrap()
+            .1;
+        let outcome = tracker.on_detection(
+            &[report(9, shifted(at_t2, 4, 0), true)],
+            &scenes[2],
+            2 * FRAME_US,
+            &full_correction(),
+        );
+        assert_eq!(outcome, Outcome::Corrected { dx: 4, dy: 0 });
+        assert_eq!(tracker.following(), Some(3));
+    }
+
+    #[test]
+    fn other_track_away_from_the_box_is_not_adopted() {
+        let (mut tracker, scenes) = walking(4);
+        let before = tracker.anchor.as_ref().unwrap().rect;
+        let elsewhere = shifted(person_box_around(46, 50), 120, 0);
+        let outcome = tracker.on_detection(
+            &[report(9, elsewhere, true)],
+            &scenes[2],
+            2 * FRAME_US,
+            &config(),
+        );
+        assert_eq!(outcome, Outcome::Kept);
+        assert_eq!(tracker.anchor.as_ref().unwrap().rect, before);
     }
 
     #[test]

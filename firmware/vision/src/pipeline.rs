@@ -63,6 +63,7 @@ pub struct Stats {
     pub fast_state: State,
     pub last_correction: Option<(i16, i16)>,
     pub tracked: Option<Rect>,
+    pub tracked_at: Option<Instant>,
     pub capture_ms: u32,
     pub encode_ms: u32,
     pub detect_ms: u32,
@@ -239,6 +240,8 @@ pub struct DetectionReport {
 }
 
 const DETECTING_FRAMES: usize = 4;
+// While the fast tracker reports the followed person, their older, jumpier detection box would only trip the turret's jump check.
+const FOLLOWED_FRESH: Duration = Duration::from_millis(300);
 
 struct Grabber {
     camera: Camera,
@@ -334,6 +337,7 @@ impl Grabber {
             return;
         };
         stats.tracked = Some(rect);
+        stats.tracked_at = Some(Instant::now());
         let now = Instant::now();
         if let Some(last) = self.last_sent.replace(now) {
             let rate = 1000.0 / (now.duration_since(last).as_millis().max(1) as f32);
@@ -571,10 +575,24 @@ impl Pipeline {
         let Some(link) = &self.vision.link else {
             return;
         };
+        let followed = {
+            let stats = self.shared.stats.lock().unwrap();
+            match stats.fast_state {
+                State::Following(track)
+                    if stats
+                        .tracked_at
+                        .is_some_and(|at| at.elapsed() <= FOLLOWED_FRESH) =>
+                {
+                    Some(track)
+                }
+                _ => None,
+            }
+        };
         let people = self
             .tracker
             .tracks()
             .iter()
+            .filter(|track| Some(track.id) != followed)
             .filter_map(|track| {
                 let score = self.person_scores[track.detection?];
                 Some(person(

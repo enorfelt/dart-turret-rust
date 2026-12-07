@@ -18,6 +18,8 @@ pub struct VisionConfig {
     pub fast_template_min_px: u16,
     pub fast_max_correction: f32,
     pub fast_box_follow: f32,
+    pub fast_adopt_iou: f32,
+    pub fast_unconfirmed_ms: u16,
     pub view_bottom_fraction: f32,
 }
 
@@ -41,6 +43,8 @@ impl VisionConfig {
         fast_template_min_px: 6,
         fast_max_correction: 1.0,
         fast_box_follow: 0.3,
+        fast_adopt_iou: 0.3,
+        fast_unconfirmed_ms: 1000,
         view_bottom_fraction: 0.73,
     };
 }
