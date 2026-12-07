@@ -17,6 +17,7 @@ pub struct VisionConfig {
     pub fast_template_max_px: u16,
     pub fast_template_min_px: u16,
     pub fast_max_correction: f32,
+    pub fast_box_follow: f32,
     pub view_bottom_fraction: f32,
 }
 
@@ -39,6 +40,7 @@ impl VisionConfig {
         fast_template_max_px: 16,
         fast_template_min_px: 6,
         fast_max_correction: 1.0,
+        fast_box_follow: 0.3,
         view_bottom_fraction: 0.73,
     };
 }

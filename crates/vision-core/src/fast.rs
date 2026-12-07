@@ -128,13 +128,13 @@ impl FastTracker {
             centre(anchor.rect).0 - centre(ours).0,
             centre(anchor.rect).1 - centre(ours).1,
         );
-        if !self.retake(reported.rect, moved, frame, config) {
+        let Some(applied) = self.retake(reported.rect, moved, frame, config) else {
             self.unanchor();
             return Outcome::Waiting;
-        }
+        };
         for (at, rect) in self.history.iter_mut() {
             if *at >= captured_us - SAME_FRAME_US {
-                *rect = shifted(*rect, dx, dy);
+                *rect = shifted(*rect, applied.0, applied.1);
             }
         }
         Outcome::Corrected {
@@ -216,21 +216,23 @@ impl FastTracker {
         moved: (i32, i32),
         frame: &Luma,
         config: &VisionConfig,
-    ) -> bool {
-        let Some(anchor) = self.anchor.as_mut() else {
-            return false;
-        };
-        let Some((position, size)) = template_region(detected, frame, config) else {
-            return false;
-        };
+    ) -> Option<(i32, i32)> {
+        let anchor = self.anchor.as_mut()?;
+        let (position, size) = template_region(detected, frame, config)?;
         anchor.template = take_template(frame, position, size);
         anchor.size = size;
         anchor.position = (
             (position.0 + moved.0 / 2).clamp(0, i32::from(frame.width - size.0)),
             (position.1 + moved.1 / 2).clamp(0, i32::from(frame.height - size.1)),
         );
-        anchor.rect = shifted(detected, moved.0, moved.1);
-        true
+        let before = centre(anchor.rect);
+        anchor.rect = blend(
+            anchor.rect,
+            shifted(detected, moved.0, moved.1),
+            config.fast_box_follow,
+        );
+        let after = centre(anchor.rect);
+        Some((after.0 - before.0, after.1 - before.1))
     }
 
     fn remember(&mut self, captured_us: i64, rect: Rect) {
@@ -246,6 +248,23 @@ fn take_template(frame: &Luma, position: (i32, i32), size: (u16, u16)) -> Vec<u8
         .flat_map(|y| (0..i32::from(size.0)).map(move |x| (x, y)))
         .map(|(x, y)| pixel(frame, position.0 + x, position.1 + y))
         .collect()
+}
+
+fn blend(from: Rect, to: Rect, fraction: f32) -> Rect {
+    let mix = |a: i16, b: i16| {
+        let moved = fraction * (f32::from(b) - f32::from(a));
+        a + if moved >= 0.0 {
+            (moved + 0.5) as i16
+        } else {
+            -((-moved + 0.5) as i16)
+        }
+    };
+    Rect::new(
+        mix(from.x0, to.x0),
+        mix(from.y0, to.y0),
+        mix(from.x1, to.x1),
+        mix(from.y1, to.y1),
+    )
 }
 
 fn centre(rect: Rect) -> (i32, i32) {
@@ -357,6 +376,13 @@ mod tests {
 
     fn config() -> VisionConfig {
         VisionConfig::DEFAULT
+    }
+
+    fn full_correction() -> VisionConfig {
+        VisionConfig {
+            fast_box_follow: 1.0,
+            ..config()
+        }
     }
 
     fn texture(seed: u32, x: i32, y: i32) -> u8 {
@@ -584,7 +610,7 @@ mod tests {
             &[report(3, shifted(at_t2, 4, 0), true)],
             &scenes[2],
             2 * FRAME_US,
-            &config(),
+            &full_correction(),
         );
         assert_eq!(outcome, Outcome::Corrected { dx: 4, dy: 0 });
         let frame = scene(160, 120, 128, &[(55, 50, 1)]);
@@ -593,6 +619,36 @@ mod tests {
         assert!(
             (corrected.x0 - plain.x0 - 4).abs() <= 1,
             "{corrected:?} vs {plain:?}"
+        );
+    }
+
+    #[test]
+    fn correction_moves_the_box_part_of_the_way_to_the_detection() {
+        let (mut tracker, scenes) = walking(4);
+        let before = tracker.anchor.as_ref().unwrap().rect;
+        let at_t2 = tracker
+            .history
+            .iter()
+            .find(|(t, _)| *t == 2 * FRAME_US)
+            .unwrap()
+            .1;
+        let detected = Rect::new(at_t2.x0 + 10, at_t2.y0, at_t2.x1 + 10, at_t2.y1 + 20);
+        let half = VisionConfig {
+            fast_box_follow: 0.5,
+            ..config()
+        };
+        tracker.on_detection(
+            &[report(3, detected, true)],
+            &scenes[2],
+            2 * FRAME_US,
+            &half,
+        );
+        let after = tracker.anchor.as_ref().unwrap().rect;
+        assert_eq!(after.x0 - before.x0, 5, "{before:?} -> {after:?}");
+        assert_eq!(
+            after.height() - before.height(),
+            10,
+            "{before:?} -> {after:?}"
         );
     }
 
@@ -607,13 +663,13 @@ mod tests {
             &[report(3, shifted(at_t2, 4, 0), true)],
             &scenes[2],
             2 * FRAME_US,
-            &config(),
+            &full_correction(),
         );
         let outcome = tracker.on_detection(
             &[report(3, shifted(at_t3, 4, 0), true)],
             &scenes[3],
             3 * FRAME_US,
-            &config(),
+            &full_correction(),
         );
         assert_eq!(outcome, Outcome::Corrected { dx: 0, dy: 0 });
     }

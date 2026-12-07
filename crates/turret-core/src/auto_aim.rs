@@ -173,11 +173,13 @@ impl AxisEstimate {
     fn update(&mut self, measured: f32, seconds: f32, config: &AutoAimConfig) {
         let predicted = self.at(seconds);
         let residual = measured - predicted;
-        self.position = predicted + config.filter_alpha * residual;
+        // The gains are tuned for one measurement per correction period; more frequent ones each count for less.
+        let weight = (seconds * 1000.0 / config.correction_period_ms.max(1) as f32).min(1.0);
+        self.position = predicted + config.filter_alpha * weight * residual;
         if seconds > 0.0 {
             let max = f32::from(config.max_speed);
             self.velocity =
-                (self.velocity + config.filter_beta * residual / seconds).clamp(-max, max);
+                (self.velocity + config.filter_beta * weight * residual / seconds).clamp(-max, max);
         }
     }
 }
@@ -567,11 +569,12 @@ mod tests {
         on_sample: impl FnMut(u64, u16, f32),
     ) {
         let servo = Servo::new(round(world(0)) as u16);
-        simulate_on(servo, world, jitter_px, until_ms, on_sample);
+        simulate_on(servo, FRAME_MS, world, jitter_px, until_ms, on_sample);
     }
 
     fn simulate_on(
         mut servo: Servo,
+        frame_ms: u64,
         world: impl Fn(u64) -> f32,
         jitter_px: u32,
         until_ms: u64,
@@ -591,7 +594,7 @@ mod tests {
                 }
                 on_sample(t, present.0, world(t));
             }
-            if t >= AGE_MS && (t - AGE_MS) % FRAME_MS == 0 {
+            if t >= AGE_MS && (t - AGE_MS) % frame_ms == 0 {
                 let captured = t - AGE_MS;
                 let Some(at_capture) = history.at(captured) else {
                     continue;
@@ -633,6 +636,7 @@ mod tests {
         let mut settled = 0.0f32;
         simulate_on(
             Servo::sagging(433, 3.0),
+            FRAME_MS,
             |_| 400.0,
             0,
             3000,
@@ -650,6 +654,7 @@ mod tests {
         let mut worst = 0.0f32;
         simulate_on(
             Servo::sagging(400, 3.0),
+            FRAME_MS,
             |t| 400.0 + 100.0 * t as f32 / 1000.0,
             0,
             4000,
@@ -726,6 +731,71 @@ mod tests {
             },
         );
         assert!(worst <= 3.0, "wanders {worst} units");
+    }
+
+    #[test]
+    fn jittery_boxes_at_the_fast_tracker_rate_do_not_shake_the_gimbal() {
+        let mut worst = 0.0f32;
+        simulate_on(
+            Servo::new(500),
+            100,
+            |_| 500.0,
+            3,
+            4000,
+            |t, present, world| {
+                if t >= 1000 {
+                    worst = worst.max(abs(world - f32::from(present)));
+                }
+            },
+        );
+        assert!(worst <= 3.0, "wanders {worst} units");
+    }
+
+    fn travel_on_a_still_person(frame_ms: u64, jitter_px: u32) -> u32 {
+        let mut travel = 0u32;
+        let mut previous = 500u16;
+        simulate_on(
+            Servo::new(500),
+            frame_ms,
+            |_| 500.0,
+            jitter_px,
+            4000,
+            |t, present, _| {
+                if t >= 1000 {
+                    travel += u32::from(present.abs_diff(previous));
+                }
+                previous = present;
+            },
+        );
+        travel
+    }
+
+    #[test]
+    fn more_frames_per_second_do_not_shake_the_gimbal_more() {
+        let at_detection_rate = travel_on_a_still_person(170, 10);
+        let at_tracker_rate = travel_on_a_still_person(100, 10);
+        assert!(
+            at_tracker_rate * 10 <= at_detection_rate * 11,
+            "{at_tracker_rate} units of travel at 10 Hz vs {at_detection_rate} at 6 Hz"
+        );
+    }
+
+    #[test]
+    fn keeps_up_with_a_walking_person_at_the_fast_tracker_rate() {
+        let mut worst = 0.0f32;
+        simulate_on(
+            Servo::new(400),
+            100,
+            |t| 400.0 + 100.0 * t as f32 / 1000.0,
+            0,
+            4000,
+            |t, present, world| {
+                if t >= 2000 {
+                    worst = worst.max(abs(world - f32::from(present)));
+                }
+            },
+        );
+        assert!(worst <= 3.0, "lags {worst} units behind");
     }
 
     #[test]
