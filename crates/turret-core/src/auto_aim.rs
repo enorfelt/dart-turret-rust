@@ -204,6 +204,7 @@ pub struct AutoAim {
     selected: Option<u8>,
     last_box: Option<(Person, (u16, u16))>,
     estimate: Option<Estimate>,
+    goal: Option<(f32, f32)>,
     last_seen_ms: u64,
     last_seq: Option<u16>,
     last_message_ms: Option<u64>,
@@ -218,6 +219,7 @@ impl AutoAim {
             selected: None,
             last_box: None,
             estimate: None,
+            goal: None,
             last_seen_ms: 0,
             last_seq: None,
             last_message_ms: None,
@@ -315,9 +317,13 @@ impl AutoAim {
             share: (period_ms as f32 / self.config.correction_period_ms.max(1) as f32).min(1.0),
         };
         let max_correction_px = self.config.max_step_fraction * estimate.width_px;
+        // Steps build on the last goal: a loaded servo stops a few units short and ignores steps smaller than that.
+        let goal = self
+            .goal
+            .unwrap_or((f32::from(present.0), f32::from(present.1)));
         let (pan, pan_speed) = self.axis_follow(
             estimate.pan,
-            present.0,
+            (goal.0, present.0),
             self.config.pan_units_per_px,
             max_correction_px,
             (gimbal.pan.min, gimbal.pan.max),
@@ -325,13 +331,16 @@ impl AutoAim {
         );
         let (tilt, tilt_speed) = self.axis_follow(
             estimate.tilt,
-            present.1,
+            (goal.1, present.1),
             self.config.tilt_units_per_px,
             max_correction_px,
             (gimbal.tilt.min, gimbal.tilt.max),
             &timing,
         );
-        if (pan, tilt) == present {
+        let previous = (round(goal.0), round(goal.1));
+        self.goal = Some((pan, tilt));
+        let (pan, tilt) = (round(pan) as u16, round(tilt) as u16);
+        if (i32::from(pan), i32::from(tilt)) == previous {
             return None;
         }
         Some(Move {
@@ -355,6 +364,7 @@ impl AutoAim {
         self.selected = None;
         self.last_box = None;
         self.estimate = None;
+        self.goal = None;
         self.in_view = false;
     }
 
@@ -384,15 +394,17 @@ impl AutoAim {
     fn axis_follow(
         &self,
         estimate: AxisEstimate,
-        present: u16,
+        (goal, present): (f32, u16),
         units_per_px: f32,
         max_correction_px: f32,
         (min, max): (u16, u16),
         timing: &Timing,
-    ) -> (u16, u16) {
+    ) -> (f32, u16) {
         let units_per_px = abs(units_per_px);
-        let error = estimate.at(timing.seconds) - f32::from(present);
-        let correction = if abs(error) <= f32::from(self.config.dead_band_px) * units_per_px {
+        let wanted = estimate.at(timing.seconds);
+        let error = wanted - goal;
+        let off = wanted - f32::from(present);
+        let correction = if abs(off) <= f32::from(self.config.dead_band_px) * units_per_px {
             0.0
         } else {
             let limit = max_correction_px * units_per_px * timing.share;
@@ -403,9 +415,8 @@ impl AutoAim {
         } else {
             0.0
         };
-        let target = round(f32::from(present) + feed_forward + correction);
-        let target = target.clamp(i32::from(min), i32::from(max)) as u16;
-        let distance = u32::from(target.abs_diff(present));
+        let target = (goal + feed_forward + correction).clamp(f32::from(min), f32::from(max));
+        let distance = round(abs(target - f32::from(present))) as u32;
         let speed = (distance * 1000 / timing.period_ms).clamp(
             u32::from(self.config.min_speed),
             u32::from(self.config.max_speed),
@@ -502,22 +513,33 @@ mod tests {
         position: f32,
         goal: f32,
         speed: f32,
+        sag: f32,
     }
 
     impl Servo {
         fn new(position: u16) -> Self {
+            Self::sagging(position, 0.0)
+        }
+
+        // Under load a real servo stops this many units short of its goal and ignores goals closer than that.
+        fn sagging(position: u16, sag: f32) -> Self {
             Self {
                 position: f32::from(position),
                 goal: f32::from(position),
                 speed: 0.0,
+                sag,
             }
         }
 
         fn step_ms(&mut self) {
             let distance = self.goal - self.position;
+            if abs(distance) <= self.sag {
+                return;
+            }
+            let distance = distance - self.sag * distance.signum();
             let step = self.speed / 1000.0;
             if abs(distance) <= step {
-                self.position = self.goal;
+                self.position += distance;
             } else if distance > 0.0 {
                 self.position += step;
             } else {
@@ -542,10 +564,20 @@ mod tests {
         world: impl Fn(u64) -> f32,
         jitter_px: u32,
         until_ms: u64,
+        on_sample: impl FnMut(u64, u16, f32),
+    ) {
+        let servo = Servo::new(round(world(0)) as u16);
+        simulate_on(servo, world, jitter_px, until_ms, on_sample);
+    }
+
+    fn simulate_on(
+        mut servo: Servo,
+        world: impl Fn(u64) -> f32,
+        jitter_px: u32,
+        until_ms: u64,
         mut on_sample: impl FnMut(u64, u16, f32),
     ) {
         let mut aim = following();
-        let mut servo = Servo::new(round(world(0)) as u16);
         let mut history = PositionHistory::new();
         let mut seq = 0u16;
         let mut noise = 12345u32;
@@ -594,6 +626,40 @@ mod tests {
             }
         });
         assert!(worst <= 3.0, "lags {worst} units behind");
+    }
+
+    #[test]
+    fn reaches_a_still_person_with_a_sagging_servo() {
+        let mut settled = 0.0f32;
+        simulate_on(
+            Servo::sagging(433, 3.0),
+            |_| 400.0,
+            0,
+            3000,
+            |t, present, world| {
+                if t >= 2500 {
+                    settled = settled.max(abs(world - f32::from(present)));
+                }
+            },
+        );
+        assert!(settled <= 4.0, "rests {settled} units off");
+    }
+
+    #[test]
+    fn keeps_up_with_a_walking_person_on_a_sagging_servo() {
+        let mut worst = 0.0f32;
+        simulate_on(
+            Servo::sagging(400, 3.0),
+            |t| 400.0 + 100.0 * t as f32 / 1000.0,
+            0,
+            4000,
+            |t, present, world| {
+                if t >= 2000 {
+                    worst = worst.max(abs(world - f32::from(present)));
+                }
+            },
+        );
+        assert!(worst <= 6.0, "lags {worst} units behind");
     }
 
     #[test]
